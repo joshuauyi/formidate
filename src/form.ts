@@ -1,7 +1,8 @@
 import { formatMessage, type ResolvedOptions, resolveOptions } from './config';
 import {
-  addToken,
+  ancestorIds,
   badInputKind,
+  describe,
   elementsOf,
   type FormElement,
   getPath,
@@ -10,7 +11,6 @@ import {
   isCheckable,
   isFormElement,
   isFormRoot,
-  issueTouchesInput,
   type Located,
   labelOf,
   locateInputs,
@@ -20,9 +20,8 @@ import {
   type Path,
   parseName,
   readValue,
-  removeToken,
   rulesFromAttributes,
-  startsWith,
+  undescribe,
   writeValue,
 } from './dom';
 import { defOf, Field, type FieldDef, type Rule } from './field';
@@ -33,6 +32,7 @@ import type {
   DynamicFields,
   FieldsMap,
   FieldValue,
+  FormInput,
   FormOptions,
   FormOutput,
   FormState,
@@ -55,7 +55,6 @@ interface SchemaRun {
   issues: Issue[];
   output: unknown;
   pending: boolean;
-  token: number;
   promise: Promise<void> | undefined;
 }
 
@@ -63,7 +62,6 @@ interface AsyncRun {
   value: FieldValue | typeof UNSET;
   error: string | null;
   pending: boolean;
-  token: number;
   controller: AbortController | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
   start: (() => void) | undefined;
@@ -74,7 +72,7 @@ interface AsyncRun {
 interface Entry {
   readonly name: string;
   readonly def: FieldDef;
-  /** Created from an undeclared input (`html: true`); removed again with its last input. */
+  /** Created from an undeclared input (`infer: true`); removed again with its last input. */
   readonly inferred: boolean;
   /** Rules from HTML attributes, per input path (`[]` = the control itself). */
   htmlRules: { path: Path; label: string | null; rules: Rule[] }[];
@@ -85,17 +83,26 @@ interface Entry {
   initial: FieldValue;
   /** The value came from code; it is written into the inputs when they first connect. */
   explicit: boolean;
-  /** Connected to inputs at least once (the initial value is settled). */
+  /** Connected to inputs at least once since `bind()` (the initial value is settled). */
   attached: boolean;
+  /** Has inputs in the page right now. */
+  bound: boolean;
   touched: boolean;
   /** `touch()` or a submit: every input of the control shows its errors. */
   touchedAll: boolean;
   /** Inputs that lost focus (by element, so a touched row stays with its row when others are removed). */
   touchedEls: WeakSet<Element>;
   disabled: boolean;
-  /** `disable()`/`enable()` was called, so code wins over the DOM's `disabled`. */
-  disabledByCode: boolean;
+  /**
+   * What code asked for: `true` (`disable()`) also disables inputs that join later; `false`
+   * (`enable()`) is applied to the inputs once, after which their `disabled` attribute decides again.
+   */
+  disabledByCode: boolean | undefined;
   sync: Issue[];
+  /** Errors set from code (`setErrors`), usually the server's; dropped when the value changes. */
+  external: Issue[];
+  /** The value `external` was set for. */
+  externalFor: FieldValue;
   schema: SchemaRun;
   async: AsyncRun;
   snapshot: ControlState | undefined;
@@ -106,7 +113,6 @@ const freshSchema = (): SchemaRun => ({
   issues: [],
   output: undefined,
   pending: false,
-  token: 0,
   promise: undefined,
 });
 
@@ -114,7 +120,6 @@ const freshAsync = (): AsyncRun => ({
   value: UNSET,
   error: null,
   pending: false,
-  token: 0,
   controller: undefined,
   timer: undefined,
   start: undefined,
@@ -176,19 +181,26 @@ const toIssues = (issues: readonly StandardSchemaV1.Issue[]): Issue[] =>
 
 let errorIds = 0;
 
-/** Add or remove the delegated input listeners on a root or an outside (`form="id"`) control. */
+/** The touched inputs of one control, by path id (`0.email`). */
+interface TouchedPaths {
+  /** Ids of the touched input paths. */
+  at: Set<string>;
+  /** Those ids and the ids of their ancestors. */
+  under: Set<string>;
+}
+
+/** What an error slot looked like before Formidate wrote to it. */
 interface SlotOriginal {
   text: string;
   hidden: HTMLElement['hidden'];
   id: string;
 }
 
-function restoreSlot(slot: HTMLElement, original: SlotOriginal): void {
-  slot.textContent = original.text;
-  slot.hidden = original.hidden;
-  if (original.id) slot.id = original.id;
-  else slot.removeAttribute('id');
-}
+/** Attributes whose change re-scans the bound inputs. */
+const WATCHED =
+  'name data-formidate-control type form disabled readonly required multiple min max step minlength maxlength pattern'.split(
+    ' ',
+  );
 
 /**
  * A form: a set of controls, their validation state, and (optionally) a bound DOM element.
@@ -202,15 +214,17 @@ export class Form<F extends FieldsMap = DynamicFields> {
   /** The last delivered snapshot: kept when nothing changed, so listeners aren't called for nothing. */
   private delivered: FormState<F> | undefined;
   private valuesCache: Values | undefined;
-  private submitting = false;
-  private submitCount = 0;
+  private busy = false;
+  private attempts = 0;
+  /** Not in use yet (only constructed, e.g. during a render): async rules wait. */
+  private idle = true;
   private emitting = false;
   private emitAgain = false;
 
   // DOM binding
   private root: Element | null = null;
   /** `form="id"` controls outside the root, listened to directly. */
-  private external = new Set<FormElement>();
+  private outside = new Set<FormElement>();
   private observer: MutationObserver | undefined;
   private gateRun = 0;
   private held: EventTarget[] | undefined;
@@ -224,7 +238,7 @@ export class Form<F extends FieldsMap = DynamicFields> {
   constructor(fields?: F, options?: FormOptions) {
     this.options = resolveOptions(options);
     if (fields) for (const [name, f] of Object.entries(fields)) this.create(name, f, false);
-    this.revalidate();
+    this.revalidate(true);
   }
 
   // state ---------------------------------------------------------------------------
@@ -253,7 +267,7 @@ export class Form<F extends FieldsMap = DynamicFields> {
       dirty ||= c.dirty;
       touched ||= c.touched;
     }
-    if (same && prev!.submitting === this.submitting && prev!.submitCount === this.submitCount) {
+    if (same && prev!.submitting === this.busy && prev!.submitCount === this.attempts) {
       this.state = prev;
       return prev!;
     }
@@ -265,32 +279,47 @@ export class Form<F extends FieldsMap = DynamicFields> {
       pending,
       dirty,
       touched,
-      submitting: this.submitting,
-      submitCount: this.submitCount,
+      submitting: this.busy,
+      submitCount: this.attempts,
     });
     return this.state;
   };
 
+  /** Current values by control name (disabled controls included). */
   get values(): FormValues<F> {
     return this.getState().values;
   }
+  /** Current {@link ControlState} snapshots by control name. */
   get controls(): FormState<F>['controls'] {
     return this.getState().controls;
   }
+  /** Every enabled control passes and nothing is pending. */
   get valid(): boolean {
     return this.getState().valid;
   }
+  /** At least one enabled control has an error. */
   get invalid(): boolean {
     return this.getState().invalid;
   }
+  /** A schema or async rule is still running (or debouncing). */
   get pending(): boolean {
     return this.getState().pending;
   }
+  /** At least one enabled control differs from its initial value. */
   get dirty(): boolean {
     return this.getState().dirty;
   }
+  /** At least one enabled control was touched. */
   get touched(): boolean {
     return this.getState().touched;
+  }
+  /** A `handleSubmit` handler is running. */
+  get submitting(): boolean {
+    return this.busy;
+  }
+  /** Submit attempts through `handleSubmit` since the last `reset()`. */
+  get submitCount(): number {
+    return this.attempts;
   }
 
   /**
@@ -299,6 +328,10 @@ export class Form<F extends FieldsMap = DynamicFields> {
    */
   subscribe = (listener: Listener<F>): (() => void) => {
     this.listeners.add(listener);
+    if (this.idle) {
+      this.idle = false;
+      for (const e of this.entries.values()) this.schedule(e);
+    }
     listener(this.getState());
     return () => {
       this.listeners.delete(listener);
@@ -308,29 +341,21 @@ export class Form<F extends FieldsMap = DynamicFields> {
   // commands --------------------------------------------------------------------------
 
   /** Set one control's value (mirrored into bound inputs) and validate. */
-  setValue<K extends keyof F & string>(name: K, value: FormValues<F>[K]): void {
-    this.setValues({ [name]: value } as unknown as Partial<FormValues<F>>);
+  setValue<K extends keyof F & string>(name: K, value: FormInput<F>[K]): void {
+    this.setValues({ [name]: value } as FormInput<F>);
   }
 
   /** Set several values at once and validate. Unknown names are ignored. */
-  setValues(values: Partial<FormValues<F>>): void {
+  setValues(values: FormInput<F>): void {
     const groups = this.groups();
     for (const [name, value] of Object.entries(values)) {
       const e = this.entries.get(name);
       if (!e) continue;
       e.value = normalize(value);
       e.explicit = true;
-      this.writeDom(e, groups);
+      this.write(e, groups.get(e.name));
     }
     this.revalidate();
-  }
-
-  /** After writing to checkboxes/radios, take the value they actually hold (`true` → the box's `value`). */
-  private readBack(e: Entry, els: FormElement[]): void {
-    if (els.length === 0 || !els.every(isCheckable)) return;
-    const value = this.read(e, els);
-    if (equal(e.initial, e.value)) e.initial = value;
-    e.value = value;
   }
 
   /** Validate everything now (flushing debounced async rules) and resolve to the form's validity. */
@@ -341,11 +366,8 @@ export class Form<F extends FieldsMap = DynamicFields> {
     for (let round = 0; round < 20; round++) {
       const waits: Promise<void>[] = [];
       for (const e of this.entries.values()) {
-        if (e.async.start) {
-          clearTimeout(e.async.timer);
-          e.async.timer = undefined;
-          e.async.start();
-        }
+        clearTimeout(e.async.timer);
+        e.async.start?.();
         if (e.schema.pending && e.schema.promise) waits.push(e.schema.promise);
         if (e.async.pending && e.async.promise) waits.push(e.async.promise);
       }
@@ -360,17 +382,19 @@ export class Form<F extends FieldsMap = DynamicFields> {
    * submitting, touches every control and waits for validation; then it calls `onValid(output)`, or
    * focuses the first invalid input and calls `onInvalid(state)`. Errors thrown by the handlers propagate.
    */
-  handleSubmit = (
-    onValid: SubmitHandler<F>,
-    onInvalid?: InvalidSubmitHandler<F>,
-  ): ((event?: PreventableEvent) => Promise<void>) => {
-    return async (event?: PreventableEvent): Promise<void> => {
+  handleSubmit =
+    <E extends PreventableEvent = PreventableEvent>(
+      onValid: SubmitHandler<F, E>,
+      onInvalid?: InvalidSubmitHandler<F, E>,
+    ): ((event?: E) => Promise<void>) =>
+    async (event) => {
       event?.preventDefault?.();
-      if (this.submitting) return;
-      this.submitting = true;
-      this.submitCount++;
-      this.setTouched(undefined, true);
+      if (this.busy) return;
+      this.dropErrors(); // a new attempt: the last response's errors no longer apply
+      this.busy = true;
+      this.attempts++;
       try {
+        this.setTouched(undefined, true); // inside `try`: a listener that throws must not leave `submitting` set
         if (await this.validate()) {
           await onValid(this.output(), event);
         } else {
@@ -378,30 +402,60 @@ export class Form<F extends FieldsMap = DynamicFields> {
           await onInvalid?.(this.getState(), event);
         }
       } finally {
-        this.submitting = false;
+        this.busy = false;
         this.emit();
       }
     };
-  };
 
   /** Restore initial values (optionally replacing them first), clear touched/dirty/submitCount and revalidate. */
-  reset(values?: Partial<FormValues<F>>): void {
+  reset(values?: FormInput<F>): void {
     const groups = this.groups();
     for (const e of this.entries.values()) {
-      if (values && e.name in values) {
+      if (values && Object.hasOwn(values, e.name)) {
         e.initial = normalize((values as Values)[e.name]);
         e.explicit = true;
       }
-      this.cancelAsync(e);
+      this.resetAsync(e);
       e.value = e.initial;
       e.touched = e.touchedAll = false;
       e.touchedEls = new WeakSet();
       e.schema = freshSchema();
-      e.async = freshAsync();
-      this.writeDom(e, groups);
+      e.external = [];
+      this.write(e, groups.get(e.name));
     }
-    this.submitCount = 0;
+    this.attempts = 0;
     this.revalidate();
+  }
+
+  /**
+   * Show errors that didn't come from a rule, usually the server's answer to a submit. Keys are
+   * control or input names as servers report them (`email`, `address.zip`, `rows[0][name]`); unknown
+   * names are ignored. The controls become invalid and touched. The errors stay until the control's
+   * value changes, the form is submitted again, or `reset()` / `clearErrors()`.
+   *
+   * @example form.setErrors({ email: 'That email is already registered' })
+   */
+  setErrors(errors: Readonly<Record<string, string | readonly string[] | null | undefined>>): void {
+    const seen = new Set<Entry>();
+    for (const [name, messages] of Object.entries(errors)) {
+      const { key, path } = parseName(name);
+      const e = this.entries.get(key);
+      if (!e) continue;
+      if (!seen.has(e)) {
+        seen.add(e);
+        e.external = [];
+        e.externalFor = e.value;
+      }
+      const list = typeof messages === 'string' ? [messages] : (messages ?? []);
+      if (list.length) e.touched = e.touchedAll = true;
+      e.external = [...e.external, ...list.map((message) => ({ message, path }))];
+    }
+    this.emit();
+  }
+
+  /** Remove the errors set with `setErrors()` from one control (or all, when omitted). */
+  clearErrors(name?: keyof F & string): void {
+    if (this.dropErrors(name)) this.emit();
   }
 
   /** Mark one control (or all, when omitted) as touched. */
@@ -419,6 +473,7 @@ export class Form<F extends FieldsMap = DynamicFields> {
     this.setDisabled(name, true);
   }
 
+  /** Include a disabled control again (bound inputs lose `disabled`) and validate it. */
   enable(name: keyof F & string): void {
     this.setDisabled(name, false);
   }
@@ -426,20 +481,18 @@ export class Form<F extends FieldsMap = DynamicFields> {
   /** Add (or replace) controls. */
   addFields<G extends FieldsMap>(fields: G): Form<F & G> {
     for (const [name, f] of Object.entries(fields)) this.create(name, f, false);
-    if (this.root) this.refresh();
-    else this.revalidate();
+    this.refresh();
     return this as unknown as Form<F & G>;
   }
 
+  /** Remove controls. While bound, inputs still in the page come back as inferred controls (`infer: true`). */
   removeFields(...names: (keyof F & string)[]): void {
     for (const name of names) {
       const e = this.entries.get(name);
       if (e) this.cancelAsync(e);
       this.entries.delete(name);
     }
-    // While bound, inputs still in the page come back as inferred controls (`html: true`).
-    if (this.root) this.refresh();
-    else this.revalidate();
+    this.refresh();
   }
 
   // DOM -------------------------------------------------------------------------------
@@ -463,7 +516,7 @@ export class Form<F extends FieldsMap = DynamicFields> {
     // On the root, not the document: a form removed without unbind() is then garbage-collected.
     this.listen(root, true);
     this.observer = new MutationObserver(this.onMutations);
-    this.observer.observe(root, { childList: true, subtree: true });
+    this.observer.observe(root, { childList: true, subtree: true, attributeFilter: WATCHED });
     this.refresh();
     return this.unbind;
   }
@@ -471,29 +524,42 @@ export class Form<F extends FieldsMap = DynamicFields> {
   /**
    * Re-scan the bound inputs: new inputs join (or create) controls, controls inferred from inputs that
    * are gone are removed, and labels, HTML rules and `disabled` are re-read. Runs automatically when
-   * inputs are added or removed; call it after changing attributes such as `required` or `disabled`.
+   * inputs are added or removed or their attributes change, so calling it is rarely needed (a changed
+   * `<label>` text, or an attribute of a `form="id"` input outside the bound element). Unbound, it
+   * only validates.
    */
   refresh(): void {
     const root = this.root;
-    if (!root) return;
+    if (!root) {
+      this.revalidate();
+      return;
+    }
     const all = elementsOf(root);
     const outside = new Set(all.filter((el) => !root.contains(el)));
-    for (const el of this.external) this.listen(el, false);
+    for (const el of this.outside) this.listen(el, false);
     for (const el of outside) this.listen(el, true);
-    this.external = outside;
+    this.outside = outside;
+    // `disable()`/`enable()` reach the inputs here, before grouping (which leaves disabled inputs
+    // out of a control that still has enabled ones), so rows added to a disabled control join it.
+    for (const el of all) {
+      const byCode = this.entries.get(parseName(nameOf(el)).key)?.disabledByCode;
+      if (byCode !== undefined && el.disabled !== byCode) el.disabled = byCode;
+    }
     const groups = groupByKey(all);
     for (const [key, els] of groups) {
       const e =
-        this.entries.get(key) ?? (this.options.html ? this.create(key, new Field(), true) : undefined);
+        this.entries.get(key) ?? (this.options.infer ? this.create(key, new Field(), true) : undefined);
       if (e) this.attach(e, els);
     }
     for (const e of this.entries.values()) {
-      if (groups.has(e.name) || !e.attached) continue; // input-less (derived) controls keep their value
+      if (groups.has(e.name) || !e.bound) continue; // input-less controls keep their value
       if (e.inferred) {
         this.cancelAsync(e);
         this.entries.delete(e.name);
       } else {
-        // All inputs removed (e.g. the last list row): empty, as if it never had inputs.
+        // All inputs removed (e.g. the last list row): empty once, as if it never had inputs.
+        e.bound = e.explicit = false;
+        e.disabled = e.disabledByCode === true;
         e.value = e.def.array ? freeze([]) : null;
         e.htmlRules = [];
         e.badInput = [];
@@ -506,24 +572,28 @@ export class Form<F extends FieldsMap = DynamicFields> {
   unbind = (): void => {
     const root = this.root;
     if (!root) return;
-    for (const el of [root, ...this.external]) this.listen(el, false);
-    this.external.clear();
+    for (const el of [root, ...this.outside]) this.listen(el, false);
+    this.outside.clear();
     this.observer?.disconnect();
     this.observer = undefined;
     clearTimeout(this.resetTimer);
     this.held = undefined;
     for (const e of this.entries.values()) {
-      e.attached = false; // a later bind() starts fresh
-      this.cancelAsync(e); // no requests for an unmounted form; re-run on the next bind() or validate()
-      e.async = freshAsync();
+      e.attached = e.bound = false; // a later bind() starts fresh
+      this.resetAsync(e); // no requests for an unmounted form; re-run on the next bind() or validate()
     }
     if (this.addedNoValidate && isFormRoot(root)) root.noValidate = false;
     this.addedNoValidate = false;
     for (const el of this.ariaInvalid) el.removeAttribute('aria-invalid');
     this.ariaInvalid.clear();
-    for (const [el, ids] of this.describedBy) for (const id of ids) removeToken(el, 'aria-describedby', id);
+    for (const [el, ids] of this.describedBy) for (const id of ids) undescribe(el, id);
     this.describedBy.clear();
-    for (const [slot, original] of this.slots) restoreSlot(slot, original);
+    for (const [slot, was] of this.slots) {
+      slot.textContent = was.text;
+      slot.hidden = was.hidden;
+      if (was.id) slot.id = was.id;
+      else slot.removeAttribute('id');
+    }
     this.slots.clear();
     this.root = null;
     this.emit();
@@ -532,6 +602,10 @@ export class Form<F extends FieldsMap = DynamicFields> {
   // internals: controls ---------------------------------------------------------------
 
   private create(name: string, f: AnyField | StandardSchemaV1, inferred: boolean): Entry {
+    if (parseName(name).key !== name)
+      throw new Error(
+        `[formidate] "${name}" can't be a control: inputs with that name belong to "${parseName(name).key}"`,
+      );
     const old = this.entries.get(name);
     if (old) this.cancelAsync(old);
     const def = defOf(f instanceof Field ? f : new Field().schema(f));
@@ -545,14 +619,17 @@ export class Form<F extends FieldsMap = DynamicFields> {
       domLabel: null,
       value,
       initial: value,
-      explicit: def.defaultValue !== undefined,
+      explicit: def.defaultValue != null,
       attached: false,
+      bound: false,
       touched: false,
       touchedAll: false,
       touchedEls: new WeakSet(),
       disabled: false,
-      disabledByCode: false,
+      disabledByCode: undefined,
       sync: [],
+      external: [],
+      externalFor: null,
       schema: freshSchema(),
       async: freshAsync(),
       snapshot: undefined,
@@ -583,17 +660,16 @@ export class Form<F extends FieldsMap = DynamicFields> {
           return kind ? [{ el: item as HTMLInputElement, path, kind, label }] : [];
         })
       : [];
-    if (e.disabledByCode) for (const el of els) el.disabled = e.disabled;
-    else e.disabled = els.length > 0 && els.every((el) => el.matches(':disabled'));
-    // Code values are written on first connect; after that the DOM is the source of truth.
-    if (e.explicit && !e.attached) {
-      writeValue(els, e.value);
-      this.readBack(e, els);
+    e.disabled = els.every((el) => el.matches(':disabled'));
+    if (!e.disabledByCode) e.disabledByCode = undefined; // `enable()` is applied; the DOM decides from here
+    // Code values are written when inputs connect; after that the DOM is the source of truth.
+    if (e.explicit && !e.bound) {
+      this.write(e, els);
     } else {
       e.value = this.read(e, els);
       if (!e.attached) e.initial = e.value;
     }
-    e.attached = true;
+    e.attached = e.bound = true;
   }
 
   private read(e: Entry, els: FormElement[]): FieldValue {
@@ -603,11 +679,11 @@ export class Form<F extends FieldsMap = DynamicFields> {
   /** Re-read bound inputs, for values set without events (autofill, scripts). Returns whether any changed. */
   private pull(): boolean {
     if (!this.root) return false;
-    const groups = groupByKey(elementsOf(this.root));
+    const groups = this.groups();
     let changed = false;
     for (const e of this.entries.values()) {
       const els = groups.get(e.name);
-      if (!els || !e.attached) continue;
+      if (!els || !e.bound) continue;
       const value = this.read(e, els);
       if (equal(value, e.value)) continue;
       e.value = value;
@@ -621,15 +697,24 @@ export class Form<F extends FieldsMap = DynamicFields> {
     return this.root ? groupByKey(elementsOf(this.root)) : new Map();
   }
 
-  private elementsFor(name: string): FormElement[] {
-    return this.groups().get(name) ?? [];
+  /** Write the value into the inputs; checkboxes/radios then give back the value they hold (`true` → the box's `value`). */
+  private write(e: Entry, els: FormElement[] | undefined): void {
+    if (!els) return;
+    writeValue(els, e.value);
+    if (!els.every(isCheckable)) return;
+    const value = this.read(e, els);
+    if (equal(e.initial, e.value)) e.initial = value;
+    e.value = value;
   }
 
-  private writeDom(e: Entry, groups = this.groups()): void {
-    const els = groups.get(e.name) ?? [];
-    if (els.length === 0) return;
-    writeValue(els, e.value);
-    this.readBack(e, els);
+  private dropErrors(name?: string): boolean {
+    let dropped = false;
+    for (const e of this.entries.values()) {
+      if ((name !== undefined && e.name !== name) || e.external.length === 0) continue;
+      e.external = [];
+      dropped = true;
+    }
+    return dropped;
   }
 
   private setTouched(name: string | undefined, touched: boolean): void {
@@ -645,13 +730,11 @@ export class Form<F extends FieldsMap = DynamicFields> {
     const e = this.entries.get(name);
     if (!e) return;
     e.disabled = disabled;
-    e.disabledByCode = true;
-    if (disabled) {
-      this.cancelAsync(e);
-      e.async = freshAsync(); // re-run when enabled again
-    }
-    for (const el of this.elementsFor(name)) el.disabled = disabled;
-    this.revalidate();
+    // `enable()` reaches the inputs once: those in the page now, or at the next `bind()`. Bound with
+    // no inputs there is nothing to enable, and inputs that come later decide for themselves.
+    e.disabledByCode = disabled || e.bound || !this.root ? disabled : undefined;
+    if (disabled) this.resetAsync(e); // re-run when enabled again
+    this.refresh(); // writes `disabled` to the inputs and re-reads them
   }
 
   private allValues(): Values {
@@ -670,8 +753,8 @@ export class Form<F extends FieldsMap = DynamicFields> {
     return out as FormOutput<F>;
   }
 
-  private label(e: Entry): string {
-    return e.def.label ?? e.domLabel ?? this.options.fallbackLabel;
+  private label(e: Entry | undefined, fallback: string = this.options.fallbackLabel): string {
+    return e?.def.label ?? e?.domLabel ?? fallback;
   }
 
   private message(
@@ -689,9 +772,11 @@ export class Form<F extends FieldsMap = DynamicFields> {
   // internals: validation -------------------------------------------------------------
 
   /** Re-run sync rules everywhere, (re)start schema and async checks whose value changed, notify. */
-  private revalidate(): void {
+  private revalidate(idle = false): void {
+    this.idle = idle;
     this.valuesCache = undefined;
     for (const e of this.entries.values()) {
+      if (e.external.length && !equal(e.value, e.externalFor)) e.external = [];
       e.sync = e.disabled ? [] : this.syncIssues(e);
       if (!e.disabled) this.runSchema(e);
     }
@@ -719,8 +804,7 @@ export class Form<F extends FieldsMap = DynamicFields> {
     const values = this.allValues();
     for (const { target, message } of e.def.sameAs) {
       if (equal(v, values[target] ?? null)) continue;
-      const other = this.entries.get(target);
-      const targetLabel = other?.def.label ?? other?.domLabel ?? target;
+      const targetLabel = this.label(this.entries.get(target), target);
       issues.push({ message: this.message(e, 'sameAs', { target: targetLabel }, message), path: [] });
     }
     for (const rule of e.def.custom) {
@@ -755,9 +839,8 @@ export class Form<F extends FieldsMap = DynamicFields> {
   private runSchema(e: Entry): void {
     const schema = e.def.schema;
     if (!schema || (e.schema.value !== UNSET && equal(e.schema.value, e.value))) return;
-    const run = e.schema;
-    const token = ++run.token;
-    run.value = e.value;
+    const run = { ...freshSchema(), value: e.value };
+    e.schema = run;
     const apply = (result: StandardSchemaV1.Result<unknown>) => {
       run.issues = result.issues ? toIssues(result.issues) : [];
       run.output = result.issues ? undefined : result.value;
@@ -774,16 +857,15 @@ export class Form<F extends FieldsMap = DynamicFields> {
       return;
     }
     run.pending = true;
-    run.issues = [];
     run.promise = Promise.resolve(result).then(
       (r) => {
-        if (!this.live(e, run, token)) return; // stale, reset, removed or replaced
+        if (!this.live(e, run)) return; // stale, reset, removed or replaced
         apply(r);
         this.runAsync(e);
         this.emit();
       },
       (err: unknown) => {
-        if (!this.live(e, run, token)) return;
+        if (!this.live(e, run)) return;
         apply({ issues: [{ message: errorMessage(err) }] });
         this.emit();
       },
@@ -793,19 +875,19 @@ export class Form<F extends FieldsMap = DynamicFields> {
   private runAsync(e: Entry): void {
     const rules = e.def.async;
     if (rules.length === 0) return;
-    const run = e.async;
     if (e.disabled || e.sync.length || e.schema.pending || e.schema.issues.length || isEmpty(e.value)) {
-      this.cancelAsync(e);
-      run.value = UNSET;
-      run.error = null;
+      this.resetAsync(e);
       return;
     }
-    if (run.value !== UNSET && equal(run.value, e.value)) return; // done, or in flight for this value
-    this.cancelAsync(e);
-    const token = ++run.token;
+    // Done or in flight for this value (or still waiting for the form's first use).
+    if (e.async.value !== UNSET && equal(e.async.value, e.value)) {
+      this.schedule(e);
+      return;
+    }
+    this.resetAsync(e);
+    const run = e.async;
     const value = e.value;
     run.value = value;
-    run.error = null;
     run.pending = true;
 
     run.start = () => {
@@ -822,13 +904,12 @@ export class Form<F extends FieldsMap = DynamicFields> {
             if (controller.signal.aborted) return;
             result = this.message(e, 'async', {}, undefined);
           }
-          if (!this.live(e, run, token)) return; // superseded
+          if (!this.live(e, run)) return; // superseded
           if (typeof result === 'string' && result) {
             error = result;
             break;
           }
         }
-        if (!this.live(e, run, token)) return;
         run.error = error;
         run.pending = false;
         run.controller = undefined;
@@ -836,61 +917,63 @@ export class Form<F extends FieldsMap = DynamicFields> {
       })();
     };
 
-    // Without a DOM (SSR) async rules wait for validate(): no requests or timers during render, and
-    // the snapshot (pending) matches the one the browser hydrates with.
-    if (typeof document === 'undefined') return;
-    const debounce = Math.max(...rules.map((r) => r.debounce));
-    if (debounce > 0) {
-      run.timer = setTimeout(() => {
-        run.timer = undefined;
-        run.start?.();
-      }, debounce);
-    } else {
-      run.start();
-    }
+    this.schedule(e);
+  }
+
+  /**
+   * Start a waiting run, now or after its debounce. Runs wait for validate() while the form is only
+   * constructed (a React render must not send requests) and without a DOM (SSR: no requests or
+   * timers, and the snapshot (pending) matches the one the browser hydrates with).
+   */
+  private schedule(e: Entry): void {
+    const run = e.async;
+    if (!run.start || run.timer !== undefined || this.idle || typeof document === 'undefined') return;
+    const debounce = Math.max(...e.def.async.map((r) => r.debounce));
+    if (debounce > 0) run.timer = setTimeout(run.start, debounce);
+    else run.start();
   }
 
   /** Is this run still the current one, for a control that is still in the form? */
-  private live(e: Entry, run: SchemaRun | AsyncRun, token: number): boolean {
-    return this.entries.get(e.name) === e && (e.schema === run || e.async === run) && run.token === token;
+  private live(e: Entry, run: SchemaRun | AsyncRun): boolean {
+    return this.entries.get(e.name) === e && (e.schema === run || e.async === run);
   }
 
-  /** Abort the async run (timer, request) and release its pending state. */
+  /** Cancel the async run and forget its result, so the rules run again for the same value. */
+  private resetAsync(e: Entry): void {
+    this.cancelAsync(e);
+    e.async = freshAsync();
+  }
+
+  /** Stop the async run's timer and request. Callers then replace the run or remove the control. */
   private cancelAsync(e: Entry): void {
-    const run = e.async;
-    run.token++;
-    clearTimeout(run.timer);
-    run.timer = undefined;
-    run.start = undefined;
-    run.controller?.abort();
-    run.controller = undefined;
-    run.pending = false;
+    clearTimeout(e.async.timer);
+    e.async.controller?.abort();
   }
 
   private controlState(e: Entry): ControlState {
     const issues: Issue[] = e.disabled
       ? []
-      : [...e.sync, ...e.schema.issues, ...(e.async.error ? [{ message: e.async.error, path: [] }] : [])];
+      : [
+          ...e.sync,
+          ...e.schema.issues,
+          ...(e.async.error ? [{ message: e.async.error, path: [] }] : []),
+          ...e.external,
+        ];
     const pending = !e.disabled && (e.schema.pending || e.async.pending);
-    const errors = issues.map((i) => i.message);
-    const invalid = !e.disabled && errors.length > 0;
+    const invalid = issues.length > 0; // a disabled control has no issues
     const dirty = !equal(e.value, e.initial);
     const next: ControlState = {
       name: e.name,
       label: this.label(e),
       value: e.value,
-      errors,
-      error: errors[0] ?? null,
+      error: issues[0]?.message ?? null,
       issues,
-      valid: e.disabled || (errors.length === 0 && !pending),
+      valid: !invalid && !pending,
       invalid,
       pending,
       touched: e.touched,
-      untouched: !e.touched,
       dirty,
-      pristine: !dirty,
       disabled: e.disabled,
-      status: e.disabled ? 'disabled' : pending ? 'pending' : invalid ? 'invalid' : 'valid',
     };
     // Structural sharing: keep the previous snapshot when nothing changed (cheap memoization for UIs).
     const prev = e.snapshot;
@@ -940,13 +1023,14 @@ export class Form<F extends FieldsMap = DynamicFields> {
 
   // internals: DOM events -------------------------------------------------------------
 
-  /** Listen on the root, and directly on `form="id"` inputs outside it (never on the document). */
+  /** Listen on the root, and directly on `form="id"` inputs outside it. The document only gets listeners while a pointer is down. */
   private listen(target: EventTarget, on: boolean): void {
     const method = on ? 'addEventListener' : 'removeEventListener';
     target[method]('input', this.onInput);
     target[method]('change', this.onInput);
-    target[method]('focusout', this.onFocusOut);
+    target[method]('focusout', this.leave);
     target[method]('pointerdown', this.onPointerDown);
+    if (target !== this.root) return; // `submit` and `reset` only fire on the form
     target[method]('submit', this.onSubmit);
     target[method]('reset', this.onReset);
   }
@@ -964,10 +1048,10 @@ export class Form<F extends FieldsMap = DynamicFields> {
     const { key } = parseName(nameOf(target));
     const e = this.entries.get(key);
     if (!e) {
-      if (key && this.options.html) this.refresh(); // a new name: refresh() creates and reads it
+      if (key && this.options.infer) this.refresh(); // a new name: refresh() creates and reads it
       return;
     }
-    e.value = this.read(e, this.elementsFor(key));
+    e.value = this.read(e, this.groups().get(key) ?? []);
     e.explicit = false;
     this.revalidate();
   };
@@ -981,19 +1065,22 @@ export class Form<F extends FieldsMap = DynamicFields> {
     if (this.held) return;
     const held: EventTarget[] = [];
     this.held = held;
-    const release = () =>
+    const doc = (event.target as Node).ownerDocument!;
+    // Whichever fires removes both: a `once` listener for the other would stay on the document.
+    const release = () => {
+      doc.removeEventListener('pointerup', release, true);
+      doc.removeEventListener('pointercancel', release, true);
       setTimeout(() => {
         if (this.held === held) this.held = undefined;
-        for (const target of held.splice(0)) this.leave(target);
+        for (const target of held.splice(0)) this.leave({ target });
       });
-    const doc = (event.target as Node).ownerDocument!;
-    doc.addEventListener('pointerup', release, { once: true, capture: true });
-    doc.addEventListener('pointercancel', release, { once: true, capture: true });
+    };
+    doc.addEventListener('pointerup', release, true);
+    doc.addEventListener('pointercancel', release, true);
   };
 
-  private onFocusOut = (event: Event): void => this.leave(event.target);
-
-  private leave(target: EventTarget | null): void {
+  /** An input lost focus (`focusout`, or a held one after the pointer was released): show its errors. */
+  private leave = ({ target }: { target: EventTarget | null }): void => {
     if (!this.owns(target)) return;
     if (this.held) {
       this.held.push(target);
@@ -1005,13 +1092,17 @@ export class Form<F extends FieldsMap = DynamicFields> {
     e.touched = true;
     e.touchedEls.add(target); // per input, so each `emails[]` row shows its errors on its own
     this.emit();
-  }
+  };
 
   private onMutations = (records: MutationRecord[]): void => {
+    // nodeType (not instanceof) keeps this working across realms (iframes).
     const has = (selector: string) => (n: Node) =>
-      n instanceof Element && (n.matches(selector) || n.querySelector(selector) !== null);
+      n.nodeType === 1 &&
+      ((n as Element).matches(selector) || (n as Element).querySelector(selector) !== null);
     const nodes = records.flatMap((r) => [...r.addedNodes, ...r.removedNodes]);
-    if (nodes.some((n) => isFormElement(n) || has('input,select,textarea')(n))) this.refresh();
+    const changed = (r: MutationRecord) =>
+      r.type === 'attributes' && (r.target as Element).matches('input,select,textarea,fieldset');
+    if (records.some(changed) || nodes.some(has('input,select,textarea'))) this.refresh();
     // Error slots rendered later (a component re-render) are filled and wired right away.
     else if (this.root && this.options.aria && nodes.some(has('[data-formidate-error]')))
       this.syncAria(this.root);
@@ -1023,6 +1114,7 @@ export class Form<F extends FieldsMap = DynamicFields> {
    */
   private onSubmit = (event: Event): void => {
     if (event.defaultPrevented) return;
+    this.clearErrors();
     if (this.pull()) this.revalidate();
     const state = this.getState();
     if (state.valid) return;
@@ -1034,10 +1126,10 @@ export class Form<F extends FieldsMap = DynamicFields> {
     }
     const form = event.target as HTMLFormElement;
     const by = (event as SubmitEvent).submitter as HTMLButtonElement | null;
-    const count = this.submitCount;
+    const count = this.attempts;
     const run = ++this.gateRun;
     void this.validate().then((valid) => {
-      if (valid && run === this.gateRun && count === this.submitCount && this.root?.contains(form))
+      if (valid && run === this.gateRun && count === this.attempts && this.root?.contains(form))
         form.requestSubmit(by?.form === form ? by : undefined);
     });
   };
@@ -1062,38 +1154,49 @@ export class Form<F extends FieldsMap = DynamicFields> {
   }
 
   /** Should errors of `e` at `path` be visible (to an input, or to a slot that also covers sub-paths)? */
-  private shows(e: Entry | undefined, path: Path, touched: readonly string[] = []): boolean {
+  private shows(e: Entry | undefined, path: Path, touched?: TouchedPaths): boolean {
     if (!e || e.disabled || !e.touched) return false;
     if (e.touchedAll || path.length === 0) return true;
-    const id = path.join('.');
-    return touched.some((t) => t === id || t.startsWith(`${id}.`) || id.startsWith(`${t}.`));
+    if (!touched) return false;
+    // A touched input at this path or below it, or at one of its ancestors.
+    return touched.under.has(path.join('.')) || ancestorIds(path).some((id) => touched.at.has(id));
   }
 
-  /** Mirror visible errors into the DOM: `aria-invalid`, error slots, `aria-describedby`. */
+  /**
+   * Mirror visible errors into the DOM: `aria-invalid`, error slots, `aria-describedby`. Runs on every
+   * change, so paths are matched through id lookups (linear in inputs + slots + issues).
+   */
   private syncAria(root: Element): void {
     const { controls } = this.getState();
     const issuesOf = (key: string) =>
       (controls as Record<string, ControlState | undefined>)[key]?.issues ?? [];
     const inputs = new Map<string, Located<FormElement>[]>();
-    const touched = new Map<string, string[]>(); // key → ids of the touched input paths
-    for (const [key, els] of groupByKey(elementsOf(root))) {
+    const touched = new Map<string, TouchedPaths>();
+    for (const [key, els] of this.groups()) {
       const located = locateInputs(els);
       inputs.set(key, located);
       const e = this.entries.get(key);
-      if (e?.touched)
-        touched.set(
-          key,
-          located.filter((l) => e.touchedEls.has(l.item)).map((l) => l.path.join('.')),
-        );
+      if (!e?.touched) continue;
+      const paths: TouchedPaths = { at: new Set(), under: new Set() };
+      for (const { item, path } of located) {
+        if (!e.touchedEls.has(item)) continue;
+        paths.at.add(path.join('.'));
+        for (const id of ancestorIds(path)) paths.under.add(id);
+      }
+      touched.set(key, paths);
     }
     const present = new Set<Element>();
 
     for (const [key, located] of inputs) {
       const e = this.entries.get(key);
+      // Which input paths have an issue: a whole-value issue concerns every input, others the
+      // inputs at or above their path.
+      const issues = issuesOf(key);
+      const whole = issues.some((i) => i.path.length === 0);
+      const withIssue = new Set(issues.flatMap((i) => ['', ...ancestorIds(i.path)]));
       for (const { item: el, path } of located) {
         present.add(el);
-        const invalid =
-          this.shows(e, path, touched.get(key)) && issuesOf(key).some((i) => issueTouchesInput(i, path));
+        const invalid = (whole || withIssue.has(path.join('.'))) && this.shows(e, path, touched.get(key));
         if (invalid) {
           el.setAttribute('aria-invalid', 'true');
           this.ariaInvalid.add(el);
@@ -1103,34 +1206,33 @@ export class Form<F extends FieldsMap = DynamicFields> {
       }
     }
 
+    const slots = locateSlots(Array.from(root.querySelectorAll<HTMLElement>('[data-formidate-error]')));
+    const live = new Set(slots.map((s) => s.item));
+    for (const slot of this.slots.keys()) if (!live.has(slot)) this.slots.delete(slot);
+    // key → path id → that path's slots, as indexes into `slots` (document order).
+    const slotsAt = new Map<string, Map<string, number[]>>();
+    slots.forEach(({ key, path }, index) => {
+      const byPath = slotsAt.get(key) ?? new Map<string, number[]>();
+      slotsAt.set(key, byPath);
+      const id = path.join('.');
+      byPath.set(id, [...(byPath.get(id) ?? []), index]);
+    });
+
     // Each issue goes to the most specific slot covering its path: `guests` shows list errors,
     // `guests[0][email]` that row's. A slot shows the first issue routed to it.
-    const slots = locateSlots(Array.from(root.querySelectorAll<HTMLElement>('[data-formidate-error]')));
-    // Slots that left (re-rendered, swapped): drop their ids from the inputs they described.
-    const live = new Set(slots.map((s) => s.item));
-    const liveIds = new Set(slots.map((s) => s.item.id));
-    for (const slot of this.slots.keys()) {
-      if (live.has(slot)) continue;
-      this.slots.delete(slot);
-      if (liveIds.has(slot.id)) continue;
-      for (const [el, ids] of this.describedBy)
-        if (ids.delete(slot.id)) removeToken(el, 'aria-describedby', slot.id);
-    }
     const routed = new Map<HTMLElement, string>();
-    for (const key of new Set(slots.map((s) => s.key))) {
-      const own = slots.filter((s) => s.key === key);
+    for (const [key, byPath] of slotsAt) {
       const e = this.entries.get(key);
-      // Only errors of inputs the user has left (or all, after a submit), also in a container slot.
-      for (const issue of issuesOf(key).filter((i) => this.shows(e, i.path, touched.get(key)))) {
-        let found: (typeof slots)[number] | undefined;
-        for (const s of own) {
-          if (startsWith(issue.path, s.path) && (!found || s.path.length > found.path.length)) found = s;
-        }
-        if (found && !routed.has(found.item)) routed.set(found.item, issue.message);
+      for (const issue of issuesOf(key)) {
+        // Only errors of inputs the user has left (or all, after a submit), also in a container slot.
+        if (!this.shows(e, issue.path, touched.get(key))) continue;
+        const id = [...ancestorIds(issue.path), ''].find((a) => byPath.has(a));
+        const slot = id === undefined ? undefined : slots[byPath.get(id)![0]!]!.item;
+        if (slot && !routed.has(slot)) routed.set(slot, issue.message);
       }
     }
 
-    for (const { item: el, key, path } of slots) {
+    for (const { item: el } of slots) {
       present.add(el);
       const message = routed.get(el) ?? '';
       if (!this.slots.has(el))
@@ -1143,19 +1245,39 @@ export class Form<F extends FieldsMap = DynamicFields> {
         const id = `formidate-error-${++errorIds}`;
         if (!el.ownerDocument.getElementById(id)) el.id = id;
       }
-      // Describe the inputs this slot speaks for: its path and everything under it.
-      for (const input of inputs.get(key) ?? []) {
-        if (!startsWith(input.path, path)) continue;
-        if (addToken(input.item, 'aria-describedby', el.id)) {
-          const ids = this.describedBy.get(input.item) ?? new Set<string>();
-          this.describedBy.set(input.item, ids.add(el.id));
+    }
+
+    // An input is described by the slots that speak for it: those at its path and above, in
+    // document order.
+    const wanted = new Map<Element, Set<string>>();
+    for (const [key, located] of inputs) {
+      const byPath = slotsAt.get(key);
+      if (!byPath) continue;
+      for (const { item: input, path } of located) {
+        const mine = ['', ...ancestorIds(path)]
+          .flatMap((id) => byPath.get(id) ?? [])
+          .sort((a, b) => a - b)
+          .map((index) => slots[index]!.item.id);
+        wanted.set(input, new Set(mine));
+        for (const id of mine) {
+          if (!describe(input, id)) continue;
+          const ids = this.describedBy.get(input) ?? new Set<string>();
+          this.describedBy.set(input, ids.add(id));
         }
       }
     }
 
-    // Forget inputs and slots that left the form (dynamic rows), so they can be collected.
-    for (const el of this.ariaInvalid) if (!present.has(el)) this.ariaInvalid.delete(el);
-    for (const el of this.describedBy.keys()) if (!present.has(el)) this.describedBy.delete(el);
+    // Undo what no longer applies: inputs that left, were renamed or disabled, and slots that left.
+    // Forgetting them also lets removed rows be collected.
+    for (const el of this.ariaInvalid) {
+      if (present.has(el)) continue;
+      el.removeAttribute('aria-invalid');
+      this.ariaInvalid.delete(el);
+    }
+    for (const [el, ids] of this.describedBy) {
+      for (const id of ids) if (!wanted.get(el)?.has(id) && ids.delete(id)) undescribe(el, id);
+      if (!ids.size) this.describedBy.delete(el);
+    }
   }
 }
 

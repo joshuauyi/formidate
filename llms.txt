@@ -1,0 +1,218 @@
+# Formidate
+
+> Tiny (about 9 kB), zero-dependency form validation for plain HTML or any framework. It validates a
+> form from its own HTML attributes, from rules written in code (`field()`), or from any Standard
+> Schema (Zod, Valibot, Yup, ArkType). This file is a complete quick reference for version 2.
+
+Install: `npm i formidate@beta` (ESM-only; Node >= 20.19 can also `require()` it).
+
+```ts
+import { createForm, field, configure } from 'formidate';
+import { useForm, useFormInstance, useControl, useFormSelector } from 'formidate/react'; // optional
+```
+
+## How it works
+
+- A **form** holds one **control** per input name. `form.bind(elementOrSelector)` connects it to
+  the page; it returns an `unbind` function.
+- A control's **value** is a `string`, or `null` when blank. Lists (`name[]`, checkbox groups,
+  `<select multiple>`, `field.array()`) are `string[]`. Structured names (`address[zip]`, `address.zip`,
+  `rows[0][name]`) build objects and arrays.
+- Inputs stay **uncontrolled**: Formidate reads them on `input`/`change` and writes them on
+  `setValue`/`reset`. Do not give bound inputs `value`/`checked` props (React) or `v-model` (Vue).
+- Errors are **shown** only after the user leaves a field or tries to submit (`touched`).
+- State is read as **immutable snapshots**: `form.getState()`, or `form.subscribe(listener)`.
+
+## 1. Plain HTML, no rules in code
+
+```html
+<form id="signup">
+  <label for="email">Email</label>
+  <input id="email" name="email" type="email" required />
+  <p data-formidate-error="email"></p>
+  <button>Sign up</button>
+</form>
+<script type="module">
+  import { createForm } from 'formidate';
+  createForm().bind('#signup');
+</script>
+```
+
+`required`, `type="email|url|number|range|date|datetime-local|time|month|week"`, `min`, `max`,
+`step`, `minlength`, `maxlength` and `pattern` become rules. An element with
+`data-formidate-error="<input name>"` receives the first error as text, is hidden while empty, and
+is linked to the input with `aria-describedby`. Invalid inputs get `aria-invalid="true"`. An
+invalid form does not submit and the first invalid input gets focus; a valid form submits natively.
+
+## 2. Rules in code
+
+```ts
+const form = createForm({
+  email: field().required().email(),
+  password: field().required().minLength(8, 'Use at least {min} characters'),
+  confirm: field().label('Confirmation').sameAs('password'),
+  plan: field('free').oneOf(['free', 'pro']), // 'free' is the default value
+  topics: field.array().minItems(1),
+  username: field()
+    .required()
+    .async(async (value, { signal }) => {
+      const res = await fetch(`/api/available?u=${encodeURIComponent(value)}`, { signal });
+      return (await res.json()).available ? null : 'That username is taken';
+    }, { debounce: 300 }),
+});
+
+form.bind('#signup');
+document.querySelector('#signup').addEventListener(
+  'submit',
+  form.handleSubmit(
+    async (values) => api.signup(values), // runs only when valid; values are typed
+    (state) => console.warn(state.controls), // optional: runs when invalid
+  ),
+);
+```
+
+Rules (every one takes an optional message as its last argument):
+`required`, `email`, `url`, `pattern(re)`, `length`, `minLength`, `maxLength`, `number`, `integer`,
+`min`, `max`, `greaterThan`, `lessThan`, `multipleOf`, `date`, `minDate`, `maxDate`, `oneOf`,
+`notOneOf`, `minItems`, `maxItems`, `sameAs(otherName)`, `custom(fn)`, `async(fn, { debounce })`,
+`schema(standardSchema)`, `label(text)`. Start a list (`string[]`) with `field.array(defaults?)`.
+
+- `custom((value, { values, name }) => 'message' | null)` also runs for empty values.
+- `async((value, { values, name, signal }) => 'message' | null)` runs only when the sync rules
+  pass and the value is not empty.
+- A message is a template (`'{label} needs {min}+ characters'`; placeholders: `{label}`, `{name}`,
+  `{value}` and the rule's parameters) or a function `(ctx) => string`.
+
+## 3. A schema library
+
+```ts
+import { z } from 'zod';
+
+const form = createForm({
+  email: z.email('Enter a valid email'),
+  age: z.coerce.number().int().min(18), // submitted as a number
+  address: z.object({ street: z.string().min(1), zip: z.string().regex(/^\d{5}$/) }),
+});
+// <input name="address.street"> <input name="address.zip"> <p data-formidate-error="address.zip">
+```
+
+Pass the schema in place of a field, or attach it with `field().schema(schema)`. The submitted
+value is the schema's output. A blank input arrives at the schema as `null`, so use `.nullable()`
+for optional fields.
+
+## 4. React
+
+```tsx
+import { field } from 'formidate';
+import { useForm } from 'formidate/react';
+
+function Login() {
+  const { ref, handleSubmit, controls, submitting } = useForm({
+    email: field().label('Email').required().email(),
+    password: field().label('Password').required().minLength(8),
+  });
+  return (
+    <form ref={ref} onSubmit={handleSubmit((values) => api.login(values))}>
+      <input name="email" type="email" />
+      {controls.email.touched && <p>{controls.email.error}</p>}
+      <input name="password" type="password" />
+      {controls.password.touched && <p>{controls.password.error}</p>}
+      <button disabled={submitting}>Log in</button>
+    </form>
+  );
+}
+```
+
+`useForm(fields?, options?)` returns the current `FormState` plus `form`, `ref` and `handleSubmit`,
+and re-renders the component on every change. For large forms use `useFormInstance(fields?, options?)`
+(same `form`, `ref`, `handleSubmit`, never re-renders) and read state in the components that show
+it: `useControl(form, 'email')` returns that control's state, `useFormSelector(form, (s) => s.valid)`
+any other part. A selector must return a value from the snapshot, not a new object or array.
+
+```tsx
+// Reusable error component: re-renders only when its own control changes.
+function FieldError<F extends FieldsMap>({ form, name }: { form: Form<F>; name: keyof F & string }) {
+  const control = useControl(form, name);
+  return control?.touched && control.error ? <p role="alert">{control.error}</p> : null;
+}
+
+function Profile() {
+  const { form, ref, handleSubmit } = useFormInstance({ email: field().required().email() });
+  return (
+    <form ref={ref} onSubmit={handleSubmit(save)}>
+      <input name="email" type="email" />
+      <FieldError form={form} name="email" />
+    </form>
+  );
+}
+```
+
+`useControl` is optional: a `data-formidate-error` slot or `useForm` shows errors without it.
+These are client hooks (`'use client'` in the Next.js App Router). Vue and Svelte recipes are in
+docs/frameworks.md.
+
+## 5. CDN
+
+```html
+<script src="https://cdn.jsdelivr.net/npm/formidate@beta/dist/formidate.iife.js"></script>
+<script>
+  Formidate.createForm().bind('#signup');
+</script>
+```
+
+## Form API
+
+| Member | What it does |
+| --- | --- |
+| `createForm(fields?, options?)` | Creates a `Form`. Without `fields`, controls come from the bound HTML |
+| `form.bind(elementOrSelector)` | Connects to a `<form>` or container; returns `unbind` |
+| `form.unbind()` | Removes listeners and everything Formidate added to the page |
+| `form.getState()` | Snapshot: `{ values, controls, valid, invalid, pending, dirty, touched, submitting, submitCount }` |
+| `form.values`, `form.controls`, `form.valid`, … | Every field of `getState()` is also a getter on the form |
+| `form.subscribe(listener)` | Calls `listener(state)` now and after every change; returns `unsubscribe` |
+| `form.setValue(name, value)`, `form.setValues(partial)` | Sets values (also in the inputs) and validates |
+| `form.validate()` | `Promise<boolean>`; waits for async rules and schemas |
+| `form.handleSubmit(onValid, onInvalid?)` | Returns a submit handler: prevents default, validates, then calls one of the two |
+| `form.reset(values?)` | Restores initial values (optionally new ones) and clears touched/dirty |
+| `form.setErrors({ email: 'Taken', 'address.zip': ['Unknown ZIP'] })` | Shows errors from the server; they clear when the value changes or on the next submit. `form.clearErrors(name?)` removes them |
+| `form.touch(name?)`, `form.untouch(name?)` | One control, or all |
+| `form.disable(name)`, `form.enable(name)` | A disabled control is not validated and not submitted |
+| `form.addFields(fields)`, `form.removeFields(...names)` | Change the controls later |
+| `form.refresh()` | Re-reads the inputs. Rarely needed: added/removed inputs and changed attributes (`required`, `disabled`, …) are followed automatically |
+
+`controls.<name>` is a `ControlState`: `value`, `error` (first message or `null`),
+`issues` (`{ message, path }`), `valid`, `invalid`, `pending`, `touched`, `dirty`, `disabled`,
+`label`, `name`.
+
+Options (`createForm(fields, options)` or globally with `configure(options)`):
+`messages` (override default messages, for translations), `fallbackLabel` (default `"This field"`),
+`html` (turn HTML attributes into rules, default `true`), `infer` (create controls for undeclared
+inputs, default `true`), `aria` (manage ARIA and error
+slots, default `true`), `focusOnError` (default `true`).
+
+## Common mistakes
+
+- **Empty values pass every rule except `required()` and `minItems()`.** `field().email()` is an
+  optional email; add `.required()` to make it mandatory.
+- **Values are strings.** A number input gives `"42"`. Use a schema (`z.coerce.number()`) to submit
+  a real number.
+- **`pattern(re)` is not anchored.** Write `^…$` yourself. The HTML `pattern` attribute is anchored.
+- **Zero-config controls may be missing.** With `createForm()` (no fields), controls exist only
+  after `bind()`, so read them as `form.controls.email?.error`.
+- **Don't render an error twice.** Use either a `data-formidate-error` slot or `controls.x.error`.
+- **Show errors only when `touched`** if you render them yourself; slots do this for you.
+- **A lone checkbox** has the value `"on"` (or its `value` attribute) when ticked, else `null`.
+- **Errors from the server** go through `form.setErrors(errors)`; there is no form-level error, so
+  keep a message that belongs to no field in your own state.
+- **A component without a native input** (date picker, UI-kit select) reads `useControl(form, name)`
+  and writes with `form.setValue(name, value)`; call `form.touch(name)` on blur.
+- **Server rendering:** create forms inside components or per request, not at module scope.
+- **The label in messages** comes from `field().label()`, else the input's `<label>`, else
+  `fallbackLabel`.
+
+## Full documentation
+
+- [Guide](https://github.com/joshuauyi/formidate/blob/main/docs/guide.md): state, rules, messages and translations, HTML attributes, DOM binding, dynamic rows, accessibility, async rules, schemas, submitting, TypeScript
+- [API reference](https://github.com/joshuauyi/formidate/blob/main/docs/api.md): every export, method, option and type
+- [Frameworks](https://github.com/joshuauyi/formidate/blob/main/docs/frameworks.md): vanilla, React, Vue, Svelte, server rendering, htmx, Alpine
+- [Migration from v1](https://github.com/joshuauyi/formidate/blob/main/MIGRATION.md)

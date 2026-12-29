@@ -16,8 +16,8 @@ createForm().bind('#signup'); // validates from the form's own HTML attributes
 ## Why
 
 - **Zero config.** `required`, `type="email"`, `minlength`, `min`, `pattern` and friends become rules. No schema needed.
-- **Small.** About 8.5 kB (minified + brotli), with zero dependencies.
-- **Works anywhere.** It's plain DOM plus a store (`subscribe`/`getState`). A React hook ships in the package; Vue and Svelte need about five lines.
+- **Small.** About 9 kB (minified + brotli), with zero dependencies.
+- **Works anywhere.** It's plain DOM plus a store (`subscribe`/`getState`). React hooks ship in the package; Vue and Svelte need about five lines.
 - **Works with schema libraries.** Pass any [Standard Schema](https://standardschema.dev) (Zod, Valibot, Yup, ArkType, …) instead of a field.
 - **Accessible by default.** It sets `aria-invalid` and wires `aria-describedby` to your error elements, and focuses the first invalid input when a submit fails.
 - **Typed.** Field names, values and the values you get on submit are inferred, including schema output types.
@@ -28,7 +28,24 @@ createForm().bind('#signup'); // validates from the form's own HTML attributes
 npm i formidate@beta
 ```
 
+## How it works
+
+Five things to know before the examples:
+
+1. A **form** holds one **control** per input `name`. `form.bind('#signup')` connects it to the page.
+2. A control's **value** is a string, or `null` when the input is blank. Checkbox groups and
+   `name[]` inputs give a `string[]`.
+3. **Errors appear after the user leaves a field or tries to submit**, not while they are still
+   typing their first character.
+4. To show an error, either add an element with `data-formidate-error="<input name>"` (Formidate
+   fills it in), or read `form.controls.<name>.error` and render it yourself.
+5. Inputs stay **uncontrolled**: don't give them `value`/`checked` props (React) or `v-model` (Vue).
+   Formidate reads what the user types and writes values you set with `form.setValue()`.
+
 ## Quick start
+
+Pick the one that matches your project. They can be combined: rules in code add to the rules found
+in the HTML.
 
 ### 1. Plain HTML, zero config
 
@@ -123,6 +140,25 @@ mirror the form into a `shallowRef` with `form.subscribe(...)`. Both recipes are
 </script>
 ```
 
+## Common tasks
+
+| I want to…                                   | Use                                                             | Read more                                                                                   |
+| -------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Make a field mandatory                       | `required` attribute, or `field().required()`                   | [Rules](./docs/guide.md#rules)                                                              |
+| Change an error message                      | `field().minLength(8, 'Too short')`                             | [Messages](./docs/guide.md#messages-labels-and-i18n)                                        |
+| Translate every message                      | `configure({ messages: { required: '…' } })`                    | [Messages](./docs/guide.md#messages-labels-and-i18n)                                        |
+| Confirm a password                           | `field().sameAs('password')`                                    | [Rules](./docs/guide.md#rules)                                                              |
+| Check a value on the server while typing     | `field().async(fn, { debounce: 300 })`                          | [Async validation](./docs/guide.md#async-validation)                                        |
+| Write my own rule                            | `field().custom((value, { values }) => 'message' or null)`      | [Rules](./docs/guide.md#rules)                                                              |
+| Run code only when the form is valid         | `form.handleSubmit(onValid, onInvalid?)`                        | [Submitting](./docs/guide.md#submitting)                                                    |
+| Show errors returned by the server           | `form.setErrors({ email: 'Already registered' })`               | [Server errors](./docs/guide.md#server-errors)                                              |
+| Disable the submit button while invalid      | `form.subscribe(({ valid }) => { button.disabled = !valid })`   | [Frameworks](./docs/frameworks.md#vanilla-js)                                               |
+| Set or clear values from code                | `form.setValue(name, value)`, `form.reset()`                    | [API](./docs/api.md#commands)                                                               |
+| Keep a large React form fast                 | `useFormInstance()` with `useControl(form, name)`               | [React](./docs/frameworks.md#large-forms-re-render-only-what-changed)                       |
+| Add and remove rows (`emails[]`, `rows[0]…`) | Just add or remove the inputs; they are picked up automatically | [Binding to the DOM](./docs/guide.md#binding-to-the-dom)                                    |
+| Get numbers or nested objects on submit      | A schema: `z.coerce.number()`, `z.object({ … })`                | [Schemas](./docs/guide.md#schemas)                                                          |
+| Validate the same fields on the server       | `form.setValues(data)`, then `await form.validate()`            | [Server rendering](./docs/frameworks.md#server-rendering-nextjs-nuxt-sveltekit-remix-astro) |
+
 ## Using a schema
 
 ```ts
@@ -146,6 +182,10 @@ const form = createForm({
 | [Migration](./MIGRATION.md)                                                 | From v1                                                                                                                             |
 | [Design spec](./docs/spec/v2.md)                                            | Goals, prior art and the behaviour contract                                                                                         |
 | [Changelog](./CHANGELOG.md) · [Developing and releasing](./CONTRIBUTING.md) |                                                                                                                                     |
+
+**For AI coding agents:** [llms.txt](./llms.txt) is a single-file quick reference (the mental model,
+one example per setup, the whole API and the common mistakes), with links to the full guides in
+this repository.
 
 ## Try it in the browser
 
@@ -179,7 +219,7 @@ are in [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## Browser and runtime support
 
-Evergreen browsers (ES2020). The package is ESM-only; Node ≥ 20.19 can also `require()` it.
+Browsers from 2022 on (Chrome 98, Firefox 94, Safari 15.4). The package is ESM-only; Node ≥ 20.19 can also `require()` it.
 SSR-safe: nothing touches the DOM until `bind()`, async rules wait for the browser or `validate()`,
 and server and client start from the same snapshot, so hydration matches
 ([details](./docs/frameworks.md#server-rendering-nextjs-nuxt-sveltekit-remix-astro)).

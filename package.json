@@ -56,7 +56,7 @@
     "dev": "vite examples",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p examples",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
@@ -73,6 +73,7 @@
     "@changesets/cli": "^3.0.3",
     "@size-limit/preset-small-lib": "^14.3.0",
     "@testing-library/react": "^16.3.3",
+    "@types/node": "^24.19.4",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitest/coverage-v8": "^5.1.0",
@@ -110,7 +111,7 @@
       "name": "core (createForm + field)",
       "path": "dist/index.js",
       "import": "{ createForm, field }",
-      "limit": "9 kB"
+      "limit": "9.25 kB"
     },
     {
       "name": "react hook",
@@ -119,7 +120,7 @@
       "ignore": [
         "react"
       ],
-      "limit": "9 kB"
+      "limit": "9.5 kB"
     },
     {
       "name": "CDN bundle",

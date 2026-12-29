@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { field } from '../field';
 import { createForm, type Form } from '../form';
 import type { DynamicFields } from '../types';
-import { useForm } from './index';
+import { useControl, useForm, useFormInstance, useFormSelector } from './index';
 
 afterEach(cleanup);
 
@@ -135,5 +135,67 @@ describe('useForm', () => {
     );
     fireEvent.input(screen.getByLabelText('a'), { target: { value: 'typed' } });
     expect(screen.getByText('typed')).toBeTruthy();
+  });
+});
+
+const renders = { form: 0, email: 0, name: 0, valid: 0 };
+const bigFields = { email: field().label('Email').required().email(), name: field() };
+type BigFields = typeof bigFields;
+let captured: Form<BigFields> | undefined;
+
+function Email({ form }: { form: Form<BigFields> }) {
+  renders.email++;
+  const email = useControl(form, 'email');
+  return <p role="alert">{email.touched ? email.error : ''}</p>;
+}
+function Name({ form }: { form: Form<BigFields> }) {
+  renders.name++;
+  return <output>{useControl(form, 'name').value ?? 'empty'}</output>;
+}
+function Submit({ form }: { form: Form<BigFields> }) {
+  renders.valid++;
+  return <button type="submit">{useFormSelector(form, (s) => s.valid) ? 'ready' : 'fix errors'}</button>;
+}
+function Big({ onSave }: { onSave: (v: unknown) => void }) {
+  renders.form++;
+  const { form, ref, handleSubmit } = useFormInstance(bigFields);
+  captured = form;
+  return (
+    <form ref={ref} onSubmit={handleSubmit(onSave)}>
+      <input name="email" aria-label="email" />
+      <Email form={form} />
+      <input name="name" aria-label="name" />
+      <Name form={form} />
+      <Submit form={form} />
+    </form>
+  );
+}
+
+describe('useFormInstance / useControl / useFormSelector', () => {
+  it('re-renders only the components that read what changed', async () => {
+    const onSave = vi.fn();
+    render(<Big onSave={onSave} />);
+    const before = { ...renders };
+    fireEvent.input(screen.getByLabelText('name'), { target: { value: 'Jo' } });
+    expect(screen.getByRole('status').textContent).toBe('Jo');
+    expect(renders.form).toBe(before.form); // the form component never re-renders
+    expect(renders.email).toBe(before.email);
+    expect(renders.valid).toBe(before.valid);
+    expect(renders.name).toBe(before.name + 1);
+
+    fireEvent.input(screen.getByLabelText('email'), { target: { value: 'a@example.com' } });
+    expect(screen.getByRole('button').textContent).toBe('ready');
+    expect(renders.form).toBe(before.form);
+    await act(async () => {
+      fireEvent.submit(screen.getByRole('button').closest('form')!);
+    });
+    expect(onSave).toHaveBeenCalledWith({ email: 'a@example.com', name: 'Jo' }, expect.anything());
+  });
+
+  it('shows errors set from the server', () => {
+    render(<Big onSave={() => {}} />);
+    fireEvent.input(screen.getByLabelText('email'), { target: { value: 'a@example.com' } });
+    act(() => captured!.setErrors({ email: 'Already registered' }));
+    expect(screen.getByRole('alert').textContent).toBe('Already registered');
   });
 });

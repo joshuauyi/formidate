@@ -2,32 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { field } from './field';
 import { createForm } from './form';
-
-function mount<T extends Element = HTMLFormElement>(html: string): T {
-  const host = document.createElement('div');
-  host.innerHTML = html.trim();
-  document.body.append(host);
-  return host.firstElementChild as T;
-}
+import { blur, messagesOf, mount, submit, type } from './test-utils';
 
 const $ = <T extends Element = HTMLInputElement>(root: ParentNode, sel: string) =>
   root.querySelector(sel) as T;
 
-function type(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
-  el.value = value;
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-}
 function check(el: HTMLInputElement, checked = true) {
   el.checked = checked;
   el.dispatchEvent(new Event('change', { bubbles: true }));
 }
-const blur = (el: Element) => el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-const submitEvent = (form: HTMLFormElement) => {
-  const ev = new Event('submit', { bubbles: true, cancelable: true });
-  form.dispatchEvent(ev);
-  return ev;
-};
-
 afterEach(() => {
   document.body.innerHTML = '';
   vi.useRealTimers();
@@ -80,7 +63,7 @@ describe('bind / unbind', () => {
     const el = mount<HTMLDivElement>('<div><input name="a" required></div>');
     const form = createForm();
     form.bind(el);
-    expect(form.controls.a?.errors).toEqual(['This field is required']);
+    expect(messagesOf(form.controls.a)).toEqual(['This field is required']);
     type($(el, 'input'), 'ok');
     expect(form.valid).toBe(true);
   });
@@ -106,7 +89,7 @@ describe('zero-config: controls and rules from HTML', () => {
   it('required', () => {
     const form = createForm();
     form.bind(mount('<form><input name="a" required></form>'));
-    expect(form.controls.a?.errors).toEqual(['This field is required']);
+    expect(messagesOf(form.controls.a)).toEqual(['This field is required']);
   });
 
   it('type=email and type=url (http/https only — no javascript: links)', () => {
@@ -115,11 +98,11 @@ describe('zero-config: controls and rules from HTML', () => {
     form.bind(el);
     type($(el, '[name=e]'), 'nope');
     type($(el, '[name=u]'), 'https://example.com/a?b');
-    expect(form.controls.e?.errors).toEqual(['This field must be a valid email address']);
-    expect(form.controls.u?.errors).toEqual([]);
+    expect(messagesOf(form.controls.e)).toEqual(['This field must be a valid email address']);
+    expect(messagesOf(form.controls.u)).toEqual([]);
     for (const bad of ['not a url', 'javascript:alert(1)', 'mailto:a@b.co', 'https://google']) {
       type($(el, '[name=u]'), bad);
-      expect(form.controls.u?.errors, bad).toEqual(['This field must be a valid URL']);
+      expect(messagesOf(form.controls.u), bad).toEqual(['This field must be a valid URL']);
     }
   });
 
@@ -127,7 +110,7 @@ describe('zero-config: controls and rules from HTML', () => {
     const el = mount('<form><input name="u" type="url" value="mailto:a@b.co"></form>');
     const form = createForm({ u: field().url({ protocols: [] }) });
     form.bind(el);
-    expect(form.controls.u.errors).toEqual([]);
+    expect(messagesOf(form.controls.u)).toEqual([]);
   });
 
   it('type=number with min/max', () => {
@@ -135,9 +118,9 @@ describe('zero-config: controls and rules from HTML', () => {
     const form = createForm();
     form.bind(el);
     type($(el, 'input'), '11');
-    expect(form.controls.n?.errors).toEqual(['This field must be at most 10']);
+    expect(messagesOf(form.controls.n)).toEqual(['This field must be at most 10']);
     type($(el, 'input'), '0');
-    expect(form.controls.n?.errors).toEqual(['This field must be at least 1']);
+    expect(messagesOf(form.controls.n)).toEqual(['This field must be at least 1']);
     type($(el, 'input'), '5');
     expect(form.controls.n?.valid).toBe(true);
   });
@@ -147,9 +130,9 @@ describe('zero-config: controls and rules from HTML', () => {
     const form = createForm();
     form.bind(el);
     type($(el, 'input'), '2023-06-01');
-    expect(form.controls.d?.errors).toEqual(['This field must be on or after 2024-01-01']);
+    expect(messagesOf(form.controls.d)).toEqual(['This field must be on or after 2024-01-01']);
     type($(el, 'input'), '2025-06-01');
-    expect(form.controls.d?.errors).toEqual(['This field must be on or before 2024-12-31']);
+    expect(messagesOf(form.controls.d)).toEqual(['This field must be on or before 2024-12-31']);
   });
 
   it('minlength / maxlength', () => {
@@ -157,9 +140,9 @@ describe('zero-config: controls and rules from HTML', () => {
     const form = createForm();
     form.bind(el);
     type($(el, 'input'), 'ab');
-    expect(form.controls.a?.errors).toEqual(['This field must be at least 3 characters']);
+    expect(messagesOf(form.controls.a)).toEqual(['This field must be at least 3 characters']);
     type($(el, 'input'), 'abcdef');
-    expect(form.controls.a?.errors).toEqual(['This field must be at most 5 characters']);
+    expect(messagesOf(form.controls.a)).toEqual(['This field must be at most 5 characters']);
   });
 
   it('pattern is anchored like the browser', () => {
@@ -167,7 +150,7 @@ describe('zero-config: controls and rules from HTML', () => {
     const form = createForm();
     form.bind(el);
     type($(el, 'input'), '1234');
-    expect(form.controls.a?.errors).toEqual(['This field is not in the expected format']);
+    expect(messagesOf(form.controls.a)).toEqual(['This field is not in the expected format']);
     type($(el, 'input'), '123');
     expect(form.controls.a?.valid).toBe(true);
   });
@@ -184,11 +167,11 @@ describe('zero-config: controls and rules from HTML', () => {
     const el = mount('<form><input name="a" minlength="5" required></form>');
     const form = createForm({ a: field().minLength(2, 'custom min') });
     form.bind(el);
-    expect(form.controls.a.errors).toEqual(['This field is required']);
+    expect(messagesOf(form.controls.a)).toEqual(['This field is required']);
     type($(el, 'input'), 'abc');
-    expect(form.controls.a.errors).toEqual([]);
+    expect(messagesOf(form.controls.a)).toEqual([]);
     type($(el, 'input'), 'a');
-    expect(form.controls.a.errors).toEqual(['custom min']);
+    expect(messagesOf(form.controls.a)).toEqual(['custom min']);
   });
 
   it('never augments schema-backed controls', () => {
@@ -209,17 +192,27 @@ describe('zero-config: controls and rules from HTML', () => {
     type(later, 'hello');
     expect(form.values.late).toBe('hello');
     type(later, '');
-    expect(form.controls.late?.errors).toEqual(['This field is required']);
+    expect(messagesOf(form.controls.late)).toEqual(['This field is required']);
   });
 
-  it('html: false skips inference', () => {
+  it('html: false ignores attribute rules but still creates controls', () => {
     const el = mount('<form><input name="a" required><input name="b" required></form>');
     const form = createForm({ a: field() }, { html: false });
     form.bind(el);
+    expect(Object.keys(form.controls)).toEqual(['a', 'b']);
+    expect(form.valid).toBe(true);
+  });
+
+  it('infer: false leaves undeclared inputs alone and keeps attribute rules', () => {
+    const el = mount(
+      '<form><input type="hidden" name="_token" value="t"><input name="a" required><input name="b" required></form>',
+    );
+    const form = createForm({ a: field() }, { infer: false });
+    form.bind(el);
     expect(Object.keys(form.controls)).toEqual(['a']);
-    expect(form.controls.a.valid).toBe(true);
+    expect(messagesOf(form.controls.a)).toEqual(['This field is required']);
     type($(el, '[name=b]'), 'x');
-    expect(Object.keys(form.controls)).toEqual(['a']);
+    expect(form.values).toEqual({ a: null });
   });
 });
 
@@ -231,7 +224,7 @@ describe('labels', () => {
     const form = createForm();
     form.bind(el);
     expect(form.controls.email?.label).toBe('Email address');
-    expect(form.controls.email?.errors).toEqual(['Email address is required']);
+    expect(messagesOf(form.controls.email)).toEqual(['Email address is required']);
   });
 
   it('reads a wrapping label without nested inputs or error text', () => {
@@ -256,7 +249,7 @@ describe('labels', () => {
     const form = createForm();
     form.bind(el);
     expect(form.controls.plan?.label).toBe('Plan');
-    expect(form.controls.plan?.errors).toEqual(['Plan is required']);
+    expect(messagesOf(form.controls.plan)).toEqual(['Plan is required']);
   });
 
   it('an explicit label() wins over the DOM', () => {
@@ -306,12 +299,12 @@ describe('reading values', () => {
     expect(form.values.r).toBe('b');
   });
 
-  it('checkbox group: array for .array() fields and for undeclared inputs', () => {
+  it('checkbox group: array for field.array() fields and for undeclared inputs', () => {
     const el = mount(`<form>
       <input type="checkbox" name="tags" value="a"><input type="checkbox" name="tags" value="b" checked>
       <input type="checkbox" name="auto" value="x" checked><input type="checkbox" name="auto" value="y" checked>
     </form>`);
-    const form = createForm({ tags: field().array().required() });
+    const form = createForm({ tags: field.array().required() });
     form.bind(el);
     expect(form.values.tags).toEqual(['b']);
     expect((form.values as Record<string, unknown>).auto).toEqual(['x', 'y']);
@@ -319,11 +312,11 @@ describe('reading values', () => {
     expect(form.values.tags).toEqual(['a', 'b']);
   });
 
-  it('several text inputs sharing a name in an .array() field', () => {
+  it('several text inputs sharing a name in a field.array() field', () => {
     const el = mount(
       '<form><input name="e" value="a"><input name="e" value=""><input name="e" value="c"></form>',
     );
-    const form = createForm({ e: field().array() });
+    const form = createForm({ e: field.array() });
     form.bind(el);
     expect(form.values.e).toEqual(['a', 'c']);
   });
@@ -332,7 +325,7 @@ describe('reading values', () => {
     const el = mount(`<form><select name="s" multiple>
       <option value="a" selected>A</option><option value="b">B</option><option value="c" selected>C</option>
     </select><select name="one" multiple><option value="x" selected>X</option></select></form>`);
-    const form = createForm({ s: field().array(), one: field() });
+    const form = createForm({ s: field.array(), one: field() });
     form.bind(el);
     expect(form.values.s).toEqual(['a', 'c']);
     expect(form.values.one).toBe('x'); // declared scalar → first selected
@@ -424,8 +417,8 @@ describe('value source of truth', () => {
       t: field('init'),
       c: field(),
       r: field(),
-      tags: field().array(),
-      m: field().array(),
+      tags: field.array(),
+      m: field.array(),
       f: field(),
     });
     form.bind(el);
@@ -448,7 +441,7 @@ describe('value source of truth', () => {
     const el = mount(
       '<form><input name="address.zip"><input name="address.city"><input name="list"><input name="list"></form>',
     );
-    const form = createForm({ address: field(), list: field().array() });
+    const form = createForm({ address: field(), list: field.array() });
     form.bind(el);
     form.setValues({ address: { zip: '1', city: 'C' } as never, list: ['p', 'q'] });
     expect($(el, '[name="address.zip"]').value).toBe('1');
@@ -461,7 +454,7 @@ describe('value source of truth', () => {
 
   it('addFields after bind reads the DOM', () => {
     const el = mount('<form><input name="later" value="v"></form>');
-    const form = createForm({}, { html: false });
+    const form = createForm({}, { infer: false });
     form.bind(el);
     form.addFields({ later: field().required() });
     expect((form.values as Record<string, unknown>).later).toBe('v');
@@ -613,7 +606,7 @@ describe('submission', () => {
     );
     const form = createForm();
     form.bind(el);
-    const ev = submitEvent(el);
+    const ev = submit(el);
     expect(ev.defaultPrevented).toBe(true);
     expect(form.controls.a?.touched).toBe(true);
     expect(form.controls.b?.touched).toBe(true);
@@ -624,14 +617,14 @@ describe('submission', () => {
     const el = mount('<form><input name="a" value="x" required></form>');
     const form = createForm();
     form.bind(el);
-    expect(submitEvent(el).defaultPrevented).toBe(false);
+    expect(submit(el).defaultPrevented).toBe(false);
   });
 
   it('blocks while async validation is pending', () => {
     const el = mount('<form><input name="u"></form>');
     const form = createForm({ u: field('bob').async(() => new Promise(() => {})) });
     form.bind(el);
-    expect(submitEvent(el).defaultPrevented).toBe(true);
+    expect(submit(el).defaultPrevented).toBe(true);
   });
 
   it('ignores submits already prevented by someone else', () => {
@@ -639,7 +632,7 @@ describe('submission', () => {
     el.addEventListener('submit', (e) => e.preventDefault());
     const form = createForm();
     form.bind(el);
-    submitEvent(el);
+    submit(el);
     expect(form.controls.a?.touched).toBe(false);
   });
 
@@ -647,7 +640,7 @@ describe('submission', () => {
     const el = mount('<form><input name="a" required></form>');
     const form = createForm({}, { focusOnError: false });
     form.bind(el);
-    submitEvent(el);
+    submit(el);
     expect(document.activeElement).toBe(document.body);
   });
 
@@ -686,7 +679,7 @@ describe('type="email" uses the strict email rule', () => {
     document.body.append(host);
     const form = createForm();
     form.bind(host.querySelector('form')!);
-    expect(form.controls.e?.errors).toEqual(['This field must be a valid email address']);
+    expect(messagesOf(form.controls.e)).toEqual(['This field must be a valid email address']);
     host.remove();
   });
 
@@ -696,7 +689,7 @@ describe('type="email" uses the strict email rule', () => {
     document.body.append(host);
     const form = createForm({ e: field().email({ allowLocal: true }) });
     form.bind(host.querySelector('form')!);
-    expect(form.controls.e.errors).toEqual([]);
+    expect(messagesOf(form.controls.e)).toEqual([]);
     host.remove();
   });
 });
@@ -715,8 +708,8 @@ describe('browser parity for HTML-inferred rules', () => {
     );
     const form = createForm();
     form.bind(el);
-    expect(form.controls.h?.errors).toEqual([]);
-    expect(form.controls.ro?.errors).toEqual([]);
+    expect(messagesOf(form.controls.h)).toEqual([]);
+    expect(messagesOf(form.controls.ro)).toEqual([]);
     expect(form.valid).toBe(true);
   });
 
@@ -724,14 +717,14 @@ describe('browser parity for HTML-inferred rules', () => {
     const el = host('<form><input type="hidden" name="token"></form>');
     const form = createForm({ token: field().required('Missing token') });
     form.bind(el);
-    expect(form.controls.token.errors).toEqual(['Missing token']);
+    expect(messagesOf(form.controls.token)).toEqual(['Missing token']);
   });
 
   it('type="email" multiple accepts a comma-separated list', () => {
     const el = host('<form><input name="e" type="email" multiple value="a@b.com, c@d.org"></form>');
     const form = createForm();
     form.bind(el);
-    expect(form.controls.e?.errors).toEqual([]);
+    expect(messagesOf(form.controls.e)).toEqual([]);
   });
 
   it('text the browser rejected in a number/date input (validity.badInput) is reported, not "required"', () => {
@@ -743,10 +736,10 @@ describe('browser parity for HTML-inferred rules', () => {
     Object.defineProperty(input, 'validity', { get: () => ({ badInput: bad }) });
     const form = createForm();
     form.bind(el);
-    expect(form.controls.age?.errors).toEqual(['Age is required']);
+    expect(messagesOf(form.controls.age)).toEqual(['Age is required']);
     bad = true; // the user typed "12e": value reads as ''
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    expect(form.controls.age?.errors).toEqual(['Age must be a number']);
+    expect(messagesOf(form.controls.age)).toEqual(['Age must be a number']);
   });
 
   it('badInput in one list row is reported at that row', () => {

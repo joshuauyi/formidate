@@ -15,7 +15,8 @@
       </p>
 
       <div class="options">
-        <label><input type="checkbox" id="opt-html" checked /> html (infer rules)</label>
+        <label><input type="checkbox" id="opt-html" checked /> html (attribute rules)</label>
+        <label><input type="checkbox" id="opt-infer" checked /> infer (undeclared inputs)</label>
         <label><input type="checkbox" id="opt-aria" checked /> aria + error slots</label>
         <label><input type="checkbox" id="opt-focus" checked /> focusOnError</label>
       </div>
@@ -208,6 +209,7 @@
         el.removeEventListener('submit', onSubmit);
         form = createForm(fields(), {
           html: $('#opt-html').checked,
+          infer: $('#opt-infer').checked,
           aria: $('#opt-aria').checked,
           focusOnError: $('#opt-focus').checked,
         });
@@ -247,7 +249,8 @@
           const value = cell('');
           value.append(Object.assign(document.createElement('code'), { textContent: JSON.stringify(c.value) }));
           const status = cell('');
-          status.append(Object.assign(document.createElement('span'), { className: `badge ${c.status}`, textContent: c.status }));
+          const state = c.disabled ? 'disabled' : c.pending ? 'pending' : c.invalid ? 'invalid' : 'valid';
+          status.append(Object.assign(document.createElement('span'), { className: `badge ${state}`, textContent: state }));
           tr.append(name, value, status, flag(c.touched), flag(c.dirty), cell(c.error ?? ''));
           return tr;
         });
@@ -304,7 +307,7 @@
         const action = e.target.closest('[data-action]')?.dataset.action;
         if (action) actions[action]();
       });
-      for (const id of ['#opt-html', '#opt-aria', '#opt-focus']) $(id).addEventListener('change', start);
+      for (const id of ['#opt-html', '#opt-infer', '#opt-aria', '#opt-focus']) $(id).addEventListener('change', start);
 
       // Phone list: add/remove rows. No validation code — the form notices the rows by itself.
       function addPhone(focus = true) {

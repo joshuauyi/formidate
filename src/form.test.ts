@@ -5,6 +5,7 @@ import { configure, DEFAULT_MESSAGES } from './config';
 import { field } from './field';
 import { createForm, Form } from './form';
 import type { StandardSchemaV1 } from './standard-schema';
+import { messagesOf } from './test-utils';
 import type { ControlState, FieldValue, FormState } from './types';
 
 function deferred<T>() {
@@ -47,7 +48,7 @@ describe('createForm', () => {
     const form = createForm({ a: field().required(), b: field('x') });
     expect(form).toBeInstanceOf(Form);
     expect(Object.keys(form.controls)).toEqual(['a', 'b']);
-    expect(form.controls.a.errors).toEqual(['This field is required']);
+    expect(messagesOf(form.controls.a)).toEqual(['This field is required']);
     expect(form.valid).toBe(false);
     expect(form.invalid).toBe(true);
   });
@@ -61,7 +62,7 @@ describe('createForm', () => {
   it('accepts a raw Standard Schema in place of a Field', () => {
     const form = createForm({ email: z.email('Bad email') });
     form.setValue('email', 'nope');
-    expect(form.controls.email.errors).toEqual(['Bad email']);
+    expect(messagesOf(form.controls.email)).toEqual(['Bad email']);
   });
 });
 
@@ -91,20 +92,16 @@ describe('state snapshots', () => {
       name: 'a',
       label: 'A',
       value: null,
-      errors: ['A is required'],
       error: 'A is required',
       valid: false,
       invalid: true,
       pending: false,
       touched: false,
-      untouched: true,
       dirty: false,
-      pristine: true,
       disabled: false,
-      status: 'invalid',
     });
     form.setValue('a', 'ok');
-    expect(form.controls.a).toMatchObject({ error: null, valid: true, status: 'valid', dirty: true });
+    expect(form.controls.a).toMatchObject({ error: null, valid: true, dirty: true });
   });
 
   it('exposes form-level getters', () => {
@@ -150,14 +147,14 @@ describe('values', () => {
   });
 
   it('keeps arrays and objects as given', () => {
-    const form = createForm({ tags: field().array(), obj: field() });
+    const form = createForm({ tags: field.array(), obj: field() });
     form.setValues({ tags: ['a'], obj: { x: 'y' } as never });
     expect(form.values.tags).toEqual(['a']);
     expect(form.values.obj).toEqual({ x: 'y' });
   });
 
   it('dirty means the value differs from the initial value', () => {
-    const form = createForm({ a: field('x'), tags: field().array(['a']) });
+    const form = createForm({ a: field('x'), tags: field.array(['a']) });
     form.setValue('a', 'y');
     expect(form.controls.a.dirty).toBe(true);
     form.setValue('a', 'x');
@@ -192,15 +189,14 @@ describe('disable / enable', () => {
       disabled: true,
       valid: true,
       invalid: false,
-      errors: [],
-      status: 'disabled',
+      error: null,
     });
     expect(form.valid).toBe(true);
     const onValid = vi.fn();
     await form.handleSubmit(onValid)();
     expect(onValid).toHaveBeenCalledWith({ b: 'ok' }, undefined);
     form.enable('a');
-    expect(form.controls.a.errors).toEqual(['This field is required']);
+    expect(messagesOf(form.controls.a)).toEqual(['This field is required']);
     expect(form.valid).toBe(false);
   });
 
@@ -231,14 +227,14 @@ describe('addFields / removeFields', () => {
     const form = createForm({ a: field() });
     const more = form.addFields({ b: field().required() });
     expect(more).toBe(form);
-    expect(more.controls.b.errors).toEqual(['This field is required']);
+    expect(messagesOf(more.controls.b)).toEqual(['This field is required']);
     expectTypeOf(more.values.b).toEqualTypeOf<string | null>();
   });
 
   it('re-adding a name replaces the control', () => {
     const form = createForm({ a: field().required() });
     form.addFields({ a: field() });
-    expect(form.controls.a.errors).toEqual([]);
+    expect(messagesOf(form.controls.a)).toEqual([]);
   });
 
   it('removes controls', () => {
@@ -296,9 +292,9 @@ describe('cross-field and custom rules', () => {
       confirm: field().label('Confirm').sameAs('pw'),
     });
     form.setValues({ pw: 'a', confirm: 'b' });
-    expect(form.controls.confirm.errors).toEqual(['Confirm must match Password']);
+    expect(messagesOf(form.controls.confirm)).toEqual(['Confirm must match Password']);
     form.setValue('confirm', 'a');
-    expect(form.controls.confirm.errors).toEqual([]);
+    expect(messagesOf(form.controls.confirm)).toEqual([]);
     form.setValue('pw', 'z'); // changing the target re-validates the dependant
     expect(form.controls.confirm.valid).toBe(false);
   });
@@ -306,7 +302,7 @@ describe('cross-field and custom rules', () => {
   it('sameAs falls back to the target name when the target does not exist', () => {
     const form = createForm({ confirm: field().sameAs('missing', '{target}!') });
     form.setValue('confirm', 'a');
-    expect(form.controls.confirm.errors).toEqual(['missing!']);
+    expect(messagesOf(form.controls.confirm)).toEqual(['missing!']);
   });
 
   it('custom rules run on empty values and receive values + name', () => {
@@ -316,7 +312,7 @@ describe('cross-field and custom rules', () => {
     const form = createForm({ other: field(), x: field().custom(rule) });
     expect(rule).toHaveBeenCalledWith(null, expect.objectContaining({ name: 'x' }));
     form.setValue('other', 'y');
-    expect(form.controls.x.errors).toEqual(['needed when other is set']);
+    expect(messagesOf(form.controls.x)).toEqual(['needed when other is set']);
   });
 
   it('custom rules stack; non-string results pass', () => {
@@ -327,7 +323,7 @@ describe('cross-field and custom rules', () => {
         .custom(() => undefined)
         .custom(() => 'two'),
     });
-    expect(form.controls.x.errors).toEqual(['one', 'two']);
+    expect(messagesOf(form.controls.x)).toEqual(['one', 'two']);
   });
 });
 
@@ -341,14 +337,14 @@ describe('async rules', () => {
         .async(second),
     });
     form.setValue('u', 'taken');
-    expect(form.controls.u).toMatchObject({ pending: true, status: 'pending', valid: false, invalid: false });
+    expect(form.controls.u).toMatchObject({ pending: true, valid: false, invalid: false });
     expect(form.valid).toBe(false);
     await form.validate();
-    expect(form.controls.u.errors).toEqual(['Already taken']);
+    expect(messagesOf(form.controls.u)).toEqual(['Already taken']);
     expect(second).not.toHaveBeenCalled();
     form.setValue('u', 'free');
     await form.validate();
-    expect(form.controls.u.errors).toEqual(['second']);
+    expect(messagesOf(form.controls.u)).toEqual(['second']);
   });
 
   it('is skipped when sync rules fail or the value is empty', async () => {
@@ -403,7 +399,7 @@ describe('async rules', () => {
     await flush();
     pending.old!.resolve('stale error');
     await flush();
-    expect(form.controls.u.errors).toEqual([]);
+    expect(messagesOf(form.controls.u)).toEqual([]);
     expect(form.valid).toBe(true);
   });
 
@@ -417,14 +413,14 @@ describe('async rules', () => {
     });
     form.setValue('u', 'x');
     await form.validate();
-    expect(form.controls.u.errors).toEqual(['Username could not be verified']);
+    expect(messagesOf(form.controls.u)).toEqual(['Username could not be verified']);
   });
 
   it('accepts sync return values', async () => {
     const form = createForm({ u: field().async(() => 'nope') });
     form.setValue('u', 'x');
     await form.validate();
-    expect(form.controls.u.errors).toEqual(['nope']);
+    expect(messagesOf(form.controls.u)).toEqual(['nope']);
   });
 
   it('debounces and counts the debounce as pending', async () => {
@@ -450,7 +446,7 @@ describe('async rules', () => {
     form.setValue('u', 'x');
     await expect(form.validate()).resolves.toBe(false);
     expect(rule).toHaveBeenCalledTimes(1);
-    expect(form.controls.u.errors).toEqual(['bad']);
+    expect(messagesOf(form.controls.u)).toEqual(['bad']);
   });
 });
 
@@ -458,7 +454,7 @@ describe('Standard Schema', () => {
   it('Zod: sync schema issues become errors', () => {
     const form = createForm({ name: z.string().min(3, 'Too short') });
     form.setValue('name', 'ab');
-    expect(form.controls.name.errors).toEqual(['Too short']);
+    expect(messagesOf(form.controls.name)).toEqual(['Too short']);
     form.setValue('name', 'abc');
     expect(form.controls.name.valid).toBe(true);
   });
@@ -466,7 +462,7 @@ describe('Standard Schema', () => {
   it('Zod: empty inputs arrive as null', () => {
     const form = createForm({ name: z.string().nullable(), req: z.string('Required') });
     expect(form.controls.name.valid).toBe(true);
-    expect(form.controls.req.errors).toEqual(['Required']);
+    expect(messagesOf(form.controls.req)).toEqual(['Required']);
   });
 
   it('Zod: async refinements mark the control pending', async () => {
@@ -476,7 +472,7 @@ describe('Standard Schema', () => {
     form.setValue('u', 'taken');
     expect(form.controls.u.pending).toBe(true);
     await expect(form.validate()).resolves.toBe(false);
-    expect(form.controls.u.errors).toEqual(['Taken']);
+    expect(messagesOf(form.controls.u)).toEqual(['Taken']);
   });
 
   it('Zod: object issues keep their path', () => {
@@ -496,9 +492,9 @@ describe('Standard Schema', () => {
       ),
     });
     form.setValues({ email: 'nope', u: 'taken' });
-    expect(form.controls.email.errors).toEqual(['Bad email']);
+    expect(messagesOf(form.controls.email)).toEqual(['Bad email']);
     await form.validate();
-    expect(form.controls.u.errors).toEqual(['Taken']);
+    expect(messagesOf(form.controls.u)).toEqual(['Taken']);
   });
 
   it('submits the schema output (coercion / transforms)', async () => {
@@ -523,15 +519,15 @@ describe('Standard Schema', () => {
         .sameAs('a'),
     });
     // schema accepts null, but the chained required() keeps the `string` output type truthful
-    expect(form.controls.x.errors).toEqual(['This field is required']);
+    expect(messagesOf(form.controls.x)).toEqual(['This field is required']);
     form.setValue('x', 'no');
-    expect(form.controls.x.errors).toEqual(['This field must match a', 'custom says no']);
+    expect(messagesOf(form.controls.x)).toEqual(['This field must match a', 'custom says no']);
   });
 
   it('sameAs uses the target name when the target has no label', () => {
     const form = createForm({ password: field(), confirm: field().sameAs('password') });
     form.setValues({ password: 'a', confirm: 'b' });
-    expect(form.controls.confirm.errors).toEqual(['This field must match password']);
+    expect(messagesOf(form.controls.confirm)).toEqual(['This field must match password']);
   });
 
   it('async rules run after the schema passes', async () => {
@@ -542,7 +538,7 @@ describe('Standard Schema', () => {
     expect(rule).not.toHaveBeenCalled();
     form.setValue('x', 'abc');
     await form.validate();
-    expect(form.controls.x.errors).toEqual(['async failed']);
+    expect(messagesOf(form.controls.x)).toEqual(['async failed']);
   });
 
   it('async rules wait for an async schema', async () => {
@@ -567,7 +563,7 @@ describe('Standard Schema', () => {
     slow!.done.resolve({ issues: [{ message: 'bad' }] });
     await flush();
     expect(form.values.a).toBe('good');
-    expect(form.controls.a.errors).toEqual([]);
+    expect(messagesOf(form.controls.a)).toEqual([]);
   });
 
   it('a throwing or rejecting schema becomes an error', async () => {
@@ -585,8 +581,8 @@ describe('Standard Schema', () => {
     };
     const form = createForm({ a: throwing, b: rejecting });
     await form.validate();
-    expect(form.controls.a.errors).toEqual(['boom']);
-    expect(form.controls.b.errors).toEqual(['later']);
+    expect(messagesOf(form.controls.a)).toEqual(['boom']);
+    expect(messagesOf(form.controls.b)).toEqual(['later']);
   });
 
   it('normalizes symbol and PathSegment keys', () => {
@@ -630,7 +626,7 @@ describe('handleSubmit', () => {
     await form.handleSubmit(onValid, onInvalid)();
     expect(onValid).not.toHaveBeenCalled();
     const state = onInvalid.mock.calls[0]![0] as FormState;
-    expect(state.controls.a).toMatchObject({ touched: true, errors: ['This field is required'] });
+    expect(state.controls.a).toMatchObject({ touched: true, error: 'This field is required' });
   });
 
   it('ignores re-entry while submitting and exposes submitting', async () => {
@@ -680,15 +676,23 @@ describe('handleSubmit', () => {
 
 describe('configure and options', () => {
   afterEach(() => {
-    configure({ messages: DEFAULT_MESSAGES, fallbackLabel: undefined, html: undefined, aria: undefined });
+    configure({
+      messages: DEFAULT_MESSAGES,
+      fallbackLabel: undefined,
+      html: undefined,
+      infer: undefined,
+      aria: undefined,
+    });
   });
 
   it('global messages apply to new forms; per-form messages win', () => {
     configure({ messages: { required: '{label} est obligatoire' } });
-    expect(createForm({ a: field().required() }).controls.a.errors).toEqual(['This field est obligatoire']);
+    expect(messagesOf(createForm({ a: field().required() }).controls.a)).toEqual([
+      'This field est obligatoire',
+    ]);
     const local = createForm({ a: field().required() }, { messages: { required: 'local' } });
-    expect(local.controls.a.errors).toEqual(['local']);
-    expect(createForm({ a: field().required('rule') }).controls.a.errors).toEqual(['rule']);
+    expect(messagesOf(local.controls.a)).toEqual(['local']);
+    expect(messagesOf(createForm({ a: field().required('rule') }).controls.a)).toEqual(['rule']);
   });
 
   it('configure merges messages across calls', () => {
@@ -696,13 +700,13 @@ describe('configure and options', () => {
     configure({ messages: { email: 'E' } });
     const form = createForm({ a: field().required(), b: field().email() });
     form.setValue('b', 'x');
-    expect(form.controls.a.errors).toEqual(['R']);
-    expect(form.controls.b.errors).toEqual(['E']);
+    expect(messagesOf(form.controls.a)).toEqual(['R']);
+    expect(messagesOf(form.controls.b)).toEqual(['E']);
   });
 
   it('fallbackLabel globally and per form', () => {
     configure({ fallbackLabel: 'Ce champ' });
-    expect(createForm({ a: field().required() }).controls.a.errors).toEqual(['Ce champ is required']);
+    expect(messagesOf(createForm({ a: field().required() }).controls.a)).toEqual(['Ce champ is required']);
     expect(createForm({ a: field().required() }, { fallbackLabel: 'It' }).controls.a.label).toBe('It');
   });
 
@@ -712,7 +716,7 @@ describe('configure and options', () => {
       { messages: { minLength: (ctx) => `${ctx.name} needs ${String(ctx.min)}` } },
     );
     form.setValue('a', 'x');
-    expect(form.controls.a.errors).toEqual(['a needs 3']);
+    expect(messagesOf(form.controls.a)).toEqual(['a needs 3']);
   });
 });
 
@@ -721,7 +725,7 @@ describe('types', () => {
     const form = createForm({
       email: field().required().email(),
       nick: field(),
-      tags: field().array(),
+      tags: field.array(),
       age: z.coerce.number(),
       role: field().required().oneOf(['admin', 'user']),
     });
@@ -763,14 +767,14 @@ describe('booleans from code', () => {
     form.setValue('agree', false as never);
     expect(box.checked).toBe(false);
     expect(form.values.agree).toBeNull();
-    expect(form.controls.agree.errors).toEqual(['This field is required']);
+    expect(messagesOf(form.controls.agree)).toEqual(['This field is required']);
     host.remove();
   });
 
   it('without inputs, false is empty and true is "true"', () => {
     const form = createForm({ a: field().required() });
     form.setValue('a', false as never);
-    expect(form.controls.a.errors).toEqual(['This field is required']);
+    expect(messagesOf(form.controls.a)).toEqual(['This field is required']);
     form.setValue('a', true as never);
     expect(form.values.a).toBe('true');
   });

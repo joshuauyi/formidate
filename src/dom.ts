@@ -1,5 +1,5 @@
-import { defOf, Field, parseDate, type Rule } from './field';
-import type { FieldValue, Issue, RuleName } from './types';
+import { defOf, Field, isStep, parseDate, type Rule } from './field';
+import type { FieldValue, RuleName } from './types';
 
 // Internal DOM helpers: reading/writing inputs, name parsing, HTML attribute rules, labels.
 
@@ -28,12 +28,14 @@ const UNSAFE_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
 const NAME_RE = /^([^.[\]]+)((?:\[[^[\]]*\]|\.[^.[\]]+)*)$/;
 const SEGMENT_RE = /\[([^[\]]*)\]|\.([^.[\]]+)/g;
 
-export interface ParsedName {
+interface ParsedName {
   key: string;
   path: Path;
   /** The name ends with `[]` — a list built from every input with this name, in order. */
   list: boolean;
 }
+
+const parsedNames = new Map<string, ParsedName>();
 
 /**
  * Parse an input name the way servers do (PHP, Rails, Express `qs`), plus dot notation:
@@ -47,6 +49,17 @@ export interface ParsedName {
  * `prototype` segment are ignored (key `''`) so input names can never pollute prototypes.
  */
 export function parseName(name: string): ParsedName {
+  // Every input's name is parsed on each change, so results are kept (bounded: names can be generated).
+  let parsed = parsedNames.get(name);
+  if (!parsed) {
+    if (parsedNames.size >= 5000) parsedNames.clear();
+    parsed = parse(name);
+    parsedNames.set(name, parsed);
+  }
+  return parsed;
+}
+
+function parse(name: string): ParsedName {
   const m = NAME_RE.exec(name);
   const segments = m ? [...m[2]!.matchAll(SEGMENT_RE)].map((t) => t[1] ?? t[2]!) : [];
   const list = segments[segments.length - 1] === '';
@@ -125,7 +138,7 @@ export const locateSlots = (slots: readonly HTMLElement[]): Located<HTMLElement>
     () => true,
   );
 
-export interface PathGroup {
+interface PathGroup {
   path: Path;
   list: boolean;
   els: FormElement[];
@@ -151,8 +164,6 @@ export function groupByPath(els: readonly FormElement[]): PathGroup[] {
 export const looksLikeArray = (els: FormElement[]): boolean =>
   els.some(isMultiSelect) || els.filter((el) => el.type === 'checkbox').length > 1;
 
-const blankToNull = (s: string): string | null => (s.trim() === '' ? null : s);
-
 function readGroup(els: FormElement[], asArray: boolean): FieldValue {
   if (asArray) {
     const out: string[] = [];
@@ -171,7 +182,7 @@ function readGroup(els: FormElement[], asArray: boolean): FieldValue {
   if (checkables.length > 0) return checkables.find((el) => el.checked)?.value ?? null;
   const el = els[els.length - 1]!;
   if (isMultiSelect(el)) return el.selectedOptions[0]?.value ?? null;
-  return blankToNull(el.value);
+  return el.value.trim() === '' ? null : el.value;
 }
 
 /** Set `value` at `path`. Like `qs` and PHP, a name segment on an array (`a[0]` + `a[k]`) makes it an object. */
@@ -181,6 +192,7 @@ function setPath(root: FieldValue, path: Path, value: FieldValue): FieldValue {
   // biome-ignore lint/suspicious/noExplicitAny: structural assembly of nested values
   let node: any = root !== null && typeof root === 'object' ? root : typeof seg === 'number' ? [] : {};
   if (Array.isArray(node) && typeof seg !== 'number') node = { ...node };
+  for (let i = node.length; i < seg; i++) node[i] = null; // a lone `rows[1]` leaves no hole at 0
   node[seg] = setPath(node[seg] ?? null, rest, value);
   return node;
 }
@@ -207,13 +219,16 @@ export function readValue(els: FormElement[], asArray: boolean): FieldValue {
 function writeGroup(els: FormElement[], value: FieldValue): void {
   if (value !== null && typeof value === 'object' && !Array.isArray(value)) return;
   const list = Array.isArray(value) ? value.map(String) : value === null ? [] : [value];
+  // A hidden input beside a checkbox is the server's fallback for "unchecked": only the boxes are written.
+  const boxes = els.some(isCheckable);
   let i = 0;
   for (const el of els) {
     // A boolean from code (`true` → 'true') ticks a lone checkbox whatever its `value`.
     if (isCheckable(el)) el.checked = list.includes(el.value) || (value === 'true' && els.length === 1);
     else if (isMultiSelect(el))
       for (const opt of Array.from(el.options)) opt.selected = list.includes(opt.value);
-    else if (el.type !== 'file') el.value = Array.isArray(value) ? (list[i++] ?? '') : (value ?? '');
+    else if (el.type !== 'file' && !boxes)
+      el.value = Array.isArray(value) ? (list[i++] ?? '') : (value ?? '');
   }
 }
 
@@ -222,13 +237,9 @@ export function writeValue(els: FormElement[], value: FieldValue): void {
   for (const g of groupByPath(els)) writeGroup(g.els, g.path.length ? getPath(value, g.path) : value);
 }
 
-/** Does `path` start with `prefix` (`0` and `'0'` are the same segment)? */
-export const startsWith = (path: Path, prefix: Path): boolean =>
-  prefix.every((seg, i) => String(path[i]) === String(seg));
-
-/** Does `issue` concern the input at `path`? Whole-value issues concern every input. */
-export const issueTouchesInput = (issue: Issue, path: Path): boolean =>
-  issue.path.length === 0 || startsWith(issue.path, path);
+/** Ids (`0.email`) of `path` and of each of its ancestors, longest first. The empty path has none. */
+export const ancestorIds = (path: Path): string[] =>
+  path.map((_, i) => path.slice(0, path.length - i).join('.'));
 
 // labels ---------------------------------------------------------------------
 
@@ -267,6 +278,8 @@ export function labelOf(els: FormElement[]): string | null {
 
 // HTML constraint attributes → rules ------------------------------------------
 
+let patternFlags: 'v' | 'u' | undefined;
+
 const compiles = (source: string, flags: string): boolean => {
   try {
     new RegExp(source, flags);
@@ -281,12 +294,27 @@ const compiles = (source: string, flags: string): boolean => {
  * flag (else the attribute is ignored), then it is matched anchored. Engines without `v` use `u`.
  */
 function patternOf(source: string): RegExp | null {
-  const flags = compiles('', 'v') ? 'v' : 'u';
-  return compiles(source, flags) ? new RegExp(`^(?:${source})$`, flags) : null;
+  patternFlags ??= compiles('', 'v') ? 'v' : 'u';
+  return compiles(source, patternFlags) ? new RegExp(`^(?:${source})$`, patternFlags) : null;
 }
 
 /** Like browsers, hidden and readonly inputs are never validated by their attributes. */
 const validatable = (el: FormElement): boolean => el.type !== 'hidden' && !(el as HTMLInputElement).readOnly;
+
+/** An element-wise rule reported with `kind`'s message. */
+const rule = (kind: RuleName, params: Record<string, unknown>, test: (s: string) => boolean): Rule => ({
+  kind,
+  params,
+  message: undefined,
+  each: true,
+  test,
+});
+
+const ORDERED: Record<string, RegExp> = {
+  time: /^\d\d:\d\d(:\d\d(\.\d+)?)?$/,
+  month: /^\d{4}-\d\d$/,
+  week: /^\d{4}-W\d\d$/,
+};
 
 /** Build rules from constraint attributes, skipping kinds already declared in `existing`. */
 export function rulesFromAttributes(group: FormElement[], existing: ReadonlySet<RuleName>): Rule[] {
@@ -314,58 +342,37 @@ export function rulesFromAttributes(group: FormElement[], existing: ReadonlySet<
     if (min !== null && want('min')) f = f.min(min);
     if (max !== null && want('max')) f = f.max(max);
     // `step` (default 1, `any` = none) counts from `min`, as in browsers. Range inputs snap to it themselves.
-    const by =
-      attr('step')?.trim().toLowerCase() === 'any' ? null : (num('step') ?? 1) > 0 ? (num('step') ?? 1) : 1;
-    if (type === 'number' && by !== null && want('multipleOf')) extra.push(stepRule(by, min ?? 0));
+    const step = num('step');
+    const by = attr('step')?.trim().toLowerCase() === 'any' ? null : step !== null && step > 0 ? step : 1;
+    if (type === 'number' && by !== null && want('multipleOf'))
+      extra.push(rule('multipleOf', { step: by }, (s) => isStep(Number(s), by, min ?? 0)));
   }
+  const lo = attr('min');
+  const hi = attr('max');
   if (type === 'date' || type === 'datetime-local') {
     if (want('date')) f = f.date();
     // Like browsers, an unparsable `min`/`max` is ignored.
-    const min = attr('min');
-    const max = attr('max');
-    if (min && parseDate(min) && want('minDate')) f = f.minDate(min);
-    if (max && parseDate(max) && want('maxDate')) f = f.maxDate(max);
+    if (lo && parseDate(lo) && want('minDate')) f = f.minDate(lo);
+    if (hi && parseDate(hi) && want('maxDate')) f = f.maxDate(hi);
   }
   // Browser values of these types sort as strings. A reversed `time` range (overnight) is not checked.
   const order = ORDERED[type];
-  const lo = attr('min');
-  const hi = attr('max');
   if (order && !(type === 'time' && lo && hi && lo > hi)) {
     if (lo && order.test(lo) && want('minDate')) extra.push(rule('minDate', { min: lo }, (s) => s >= lo));
     if (hi && order.test(hi) && want('maxDate')) extra.push(rule('maxDate', { max: hi }, (s) => s <= hi));
   }
-  const minLength = num('minlength');
-  const maxLength = num('maxlength');
+  // Like browsers: length limits apply to text-like inputs and textareas, `pattern` to text-like inputs.
+  const text = /^(text|search|url|tel|email|password)$/.test(type);
+  const minLength = text || type === 'textarea' ? num('minlength') : null;
+  const maxLength = text || type === 'textarea' ? num('maxlength') : null;
   if (minLength !== null && want('minLength')) f = f.minLength(minLength);
   if (maxLength !== null && want('maxLength')) f = f.maxLength(maxLength);
-  const pattern = attr('pattern');
+  const pattern = text ? attr('pattern') : null;
   const re = pattern ? patternOf(pattern) : null;
   if (re && want('pattern')) f = f.pattern(re);
 
   return [...defOf(f).rules, ...extra];
 }
-
-/** An element-wise rule reported with `kind`'s message. */
-const rule = (kind: RuleName, params: Record<string, unknown>, test: (s: string) => boolean): Rule => ({
-  kind,
-  params,
-  message: undefined,
-  each: true,
-  test,
-});
-
-/** `value = base + n × step` (float-tolerant), reported with the `multipleOf` message. */
-const stepRule = (step: number, base: number): Rule =>
-  rule('multipleOf', { step }, (s) => {
-    const q = (Number(s) - base) / step;
-    return Number.isNaN(q) || Math.abs(q - Math.round(q)) < 1e-9; // not a number: `number()` reports it
-  });
-
-const ORDERED: Record<string, RegExp> = {
-  time: /^\d\d:\d\d(:\d\d(\.\d+)?)?$/,
-  month: /^\d{4}-\d\d$/,
-  week: /^\d{4}-W\d\d$/,
-};
 
 /**
  * Inputs whose typed text the browser can reject before it reaches `value` (`12e` in a number input
@@ -383,17 +390,21 @@ const BAD_INPUT_TYPES: Record<string, 'number' | 'date'> = {
 export const badInputKind = (el: FormElement): 'number' | 'date' | undefined =>
   validatable(el) ? BAD_INPUT_TYPES[el.type] : undefined;
 
-// aria-describedby bookkeeping ------------------------------------------------
+// aria-describedby ------------------------------------------------------------
 
-export function addToken(el: Element, attr: string, token: string): boolean {
-  const tokens = (el.getAttribute(attr) ?? '').split(/\s+/).filter(Boolean);
-  if (tokens.includes(token)) return false;
-  el.setAttribute(attr, [...tokens, token].join(' '));
+const describedBy = (el: Element): string[] =>
+  (el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
+
+/** Add `id` to the element's `aria-describedby`; `false` when it was already there. */
+export function describe(el: Element, id: string): boolean {
+  const ids = describedBy(el);
+  if (ids.includes(id)) return false;
+  el.setAttribute('aria-describedby', [...ids, id].join(' '));
   return true;
 }
 
-export function removeToken(el: Element, attr: string, token: string): void {
-  const tokens = (el.getAttribute(attr) ?? '').split(/\s+/).filter((t) => t && t !== token);
-  if (tokens.length) el.setAttribute(attr, tokens.join(' '));
-  else el.removeAttribute(attr);
+export function undescribe(el: Element, id: string): void {
+  const ids = describedBy(el).filter((t) => t !== id);
+  if (ids.length) el.setAttribute('aria-describedby', ids.join(' '));
+  else el.removeAttribute('aria-describedby');
 }

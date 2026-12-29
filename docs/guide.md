@@ -1,5 +1,9 @@
 # Guide
 
+New to Formidate? Start with the [quick start in the README](../README.md#quick-start), then come
+back here for the details of each topic. The [API reference](./api.md) lists every method and
+option in tables.
+
 - [Forms and controls](#forms-and-controls)
 - [Control state](#control-state)
 - [Rules](#rules)
@@ -10,6 +14,7 @@
 - [Async validation](#async-validation)
 - [Schemas (Zod, Valibot, Yup, ArkType, …)](#schemas)
 - [Submitting](#submitting)
+- [Server errors](#server-errors)
 - [Derived and input-less values](#derived-and-input-less-values)
 - [TypeScript](#typescript)
 
@@ -25,6 +30,9 @@ const form = createForm({ email: field().required().email() }); // declared
 form.bind('#signup'); // undeclared named inputs in #signup become controls too
 ```
 
+A control is named after the first part of its inputs' names: `address.zip` and `address[city]`
+both belong to the control `address`. Declaring `'address.zip'` as a control throws.
+
 Every read (`form.values`, `form.controls`, `form.valid`, `form.getState()`) returns an
 **immutable snapshot**. A snapshot keeps the same reference until something changes, and
 unchanged controls keep theirs. That makes snapshots cheap to compare in any UI layer.
@@ -37,21 +45,18 @@ const stop = form.subscribe((state) => render(state)); // runs now, then after e
 
 `form.controls.<name>` is a `ControlState`:
 
-| Property           | Meaning                                                                                                         |
-| ------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `value`            | Current value: `string \| null`, `string[]` for lists, or an object/array for structured names (`a[b]`, `a[0]`) |
-| `errors` / `error` | All error messages / the first one (`null` when valid)                                                          |
-| `issues`           | Errors with their `path` inside the value (for object/array values)                                             |
-| `pristine`         | The value equals its initial value                                                                              |
-| `dirty`            | The value differs from its initial value (changing it back makes it pristine again)                             |
-| `touched`          | The user focused the field and left it, or `touch()`/a submit marked it                                         |
-| `untouched`        | Not touched yet                                                                                                 |
-| `valid`            | Passes every rule and nothing is running                                                                        |
-| `invalid`          | Fails at least one rule                                                                                         |
-| `pending`          | A schema or async rule is running or waiting out its debounce, e.g. a "username available?" request             |
-| `disabled`         | Excluded from validation and from the submitted values                                                          |
-| `status`           | `'valid' \| 'invalid' \| 'pending' \| 'disabled'`                                                               |
-| `label`            | The label used in messages                                                                                      |
+| Property   | Meaning                                                                                                         |
+| ---------- | --------------------------------------------------------------------------------------------------------------- |
+| `value`    | Current value: `string \| null`, `string[]` for lists, or an object/array for structured names (`a[b]`, `a[0]`) |
+| `error`    | The first error message (`null` when valid)                                                                     |
+| `issues`   | Errors with their `path` inside the value (for object/array values)                                             |
+| `dirty`    | The value differs from its initial value (changing it back clears it again)                                     |
+| `touched`  | The user focused the field and left it, or `touch()`/a submit marked it                                         |
+| `valid`    | Passes every rule and nothing is running                                                                        |
+| `invalid`  | Fails at least one rule                                                                                         |
+| `pending`  | A schema or async rule is running or waiting out its debounce, e.g. a "username available?" request             |
+| `disabled` | Excluded from validation and from the submitted values                                                          |
+| `label`    | The label used in messages                                                                                      |
 
 While a control is `pending` it is neither `valid` nor `invalid`. A disabled control has no errors
 and counts as valid.
@@ -76,7 +81,7 @@ const form = createForm({ first: name.label('First name'), last: name.label('Las
 | Numbers      | `number()`, `integer()`, `min(n)`, `max(n)`, `greaterThan(n)`, `lessThan(n)`, `multipleOf(n)` |
 | Dates        | `date()`, `minDate(d)`, `maxDate(d)`                                                          |
 | Choice       | `oneOf(values)`, `notOneOf(values)`                                                           |
-| Lists        | `array(defaults?)`, `minItems(n)`, `maxItems(n)`                                              |
+| Lists        | `field.array(defaults?)`, `minItems(n)`, `maxItems(n)`                                        |
 | Other fields | `sameAs(name)`                                                                                |
 | Your own     | `custom(fn)`, `async(fn, { debounce })`                                                       |
 | Schema       | `schema(standardSchema)`                                                                      |
@@ -109,7 +114,8 @@ Where Formidate differs, it is on purpose:
   other rule passes it (`z.string().min(1)` accepts `"   "`).
 - **No hex in number fields.** `"0x10"` fails `number()` (Zod's `Number()` coercion reads 16), as it
   does in an `<input type="number">`.
-- `date()` also accepts `2024-05-31T14:30Z` and the space separator (`2024-05-31 14:30`), both valid ISO 8601.
+- `date()` also accepts `2024-05-31T14:30Z` and the space separator (`2024-05-31 14:30`). An offset
+  must exist: `2024-05-31T14:30+99:99` fails.
 
 Options and related behaviour:
 
@@ -123,13 +129,13 @@ Options and related behaviour:
 - `setValue(name, true)` ticks a lone checkbox (the value becomes the box's `value`, e.g. `"on"`);
   `false` clears it.
 
-**Lists.** `.array()` makes a control hold a `string[]`: a checkbox group, a `<select multiple>`, or
-several inputs sharing a name. `required()` then means "at least one". Text, number and date rules
+**Lists.** `field.array()` starts a control that holds a `string[]`: a checkbox group, a
+`<select multiple>`, or several inputs sharing a name. `required()` then means "at least one". Text, number and date rules
 apply to **each element**:
 
 ```ts
-field().array().required('Pick a topic').maxItems(3);
-field().array().email(); // every entry must be an email
+field.array().required('Pick a topic').maxItems(3);
+field.array().email(); // every entry must be an email
 ```
 
 **Custom rules** return a message to fail, or `null`/`undefined` to pass. They also run on empty
@@ -210,14 +216,19 @@ row (`path: [i]`) and the row's own `<label>`/`aria-label` in the message.
 | `pattern`                                | `pattern(new RegExp('^(?:…)$', 'v'))`, anchored like the browser does                                                          |
 
 Like browsers, **hidden and readonly inputs are never validated by their attributes** (rules you
-declare in code still apply), and `<input type="number">` accepts whole numbers only unless you set
+declare in code still apply), `minlength`/`maxlength` only apply to text-like inputs and textareas
+and `pattern` to text-like inputs (`text`, `search`, `url`, `tel`, `email`, `password`), and `<input type="number">` accepts whole numbers only unless you set
 `step` (`step="0.01"`, `step="any"`). When a number or date input holds text the browser couldn't parse
 (`12e` in `type="number"` reads as `''`), its `validity.badInput` is reported as "must be a number" /
 "must be a valid date" instead of a misleading "is required".
 
-Named inputs that you didn't declare become controls. Several checkboxes with the same name, or a
-`<select multiple>`, become list controls. Buttons are ignored. Pass `{ html: false }` to only use
-declared controls and rules.
+Named inputs that you didn't declare become controls too, so they are validated by their attributes
+and included in `values` (a hidden `_token` input as well, as in `FormData`). Several checkboxes with
+the same name, or a `<select multiple>`, become list controls. Buttons are ignored.
+
+The two behaviours have separate options: `{ html: false }` ignores constraint attributes, and
+`{ infer: false }` leaves undeclared inputs alone, so the form has exactly the controls you declared
+(their attributes still become rules).
 
 > **Types:** controls discovered from HTML exist at runtime but not in the TypeScript type of a
 > form created with declared fields. Declare a control if you need it typed.
@@ -238,13 +249,13 @@ the inputs.
 
 **How inputs are read.** Values are read synchronously on `input` and `change` events:
 
-| Input                                             | Value                                                           |
-| ------------------------------------------------- | --------------------------------------------------------------- |
-| text-like, `<textarea>`, `<select>`               | the string; blank → `null`                                      |
-| single checkbox                                   | its `value` (`"on"` by default) when checked, else `null`       |
-| radio group                                       | the checked radio's `value`, or `null`                          |
-| checkbox group / `<select multiple>` / `.array()` | `string[]` of the checked/selected values                       |
-| file                                              | the browser's file-name string (`File` objects are not exposed) |
+| Input                                                  | Value                                                           |
+| ------------------------------------------------------ | --------------------------------------------------------------- |
+| text-like, `<textarea>`, `<select>`                    | the string; blank → `null`                                      |
+| single checkbox                                        | its `value` (`"on"` by default) when checked, else `null`       |
+| radio group                                            | the checked radio's `value`, or `null`                          |
+| checkbox group / `<select multiple>` / `field.array()` | `string[]` of the checked/selected values                       |
+| file                                                   | the browser's file-name string (`File` objects are not exposed) |
 
 Writing does the reverse: it checks the matching boxes and radios, selects options, and fills text
 inputs (positionally for lists). Writing does not dispatch events, so frameworks that own an
@@ -281,7 +292,7 @@ are picked up immediately, with their HTML rules:
 
 - a new input joins its control (an `emails[]` row extends the list); a new name becomes a control;
 - a removed input leaves its control (a list shrinks); controls created from HTML disappear with
-  their last input, declared controls become empty (`null`, or `[]` for `.array()`);
+  their last input, declared controls become empty (`null`, or `[]` for `field.array()`);
 - errors appear per input once that input was left, so a freshly added row stays quiet until the
   user has been in it (or a submit is attempted).
 
@@ -291,16 +302,19 @@ the error appeared on press, the error text could push the button being clicked 
 from under the pointer, and the browser would drop the click.
 
 For a list, `name="emails[]"` needs no renumbering when rows are removed. Indexed names
-(`rows[0][name]`) do: renumber the remaining rows in the same click handler. Call `form.refresh()`
-after changing attributes such as `required` or `disabled`, which the observer doesn't watch.
+(`rows[0][name]`) do: renumber the remaining rows in the same click handler. Changed attributes
+(`required`, `disabled`, `readonly`, `min`, `pattern`, `name`, `type`, …) are followed too, so a conditional
+`required` needs no extra call.
 `addFields()`/`removeFields()` add or remove rules from code; while bound, a removed control whose
-inputs are still in the page comes back as an inferred control (with `html: true`), so remove its
+inputs are still in the page comes back as an inferred control (with `infer: true`), so remove its
 inputs too. See `examples/dynamic.html`.
 
 **Disabled.** Inputs that are disabled when you bind (including inside `<fieldset disabled>`) start
 as disabled controls. Like `FormData`, a single disabled input in a list (one `emails[]` row, one
-checked box) is left out of the value and not validated. `form.disable(name)` and `form.enable(name)` toggle a control and set the
-inputs' `disabled` property. If you toggle `disabled` in the DOM yourself, call `form.refresh()`.
+checked box) is left out of the value and not validated. `form.disable(name)` and
+`form.enable(name)` toggle a control and set the inputs' `disabled` property; rows added to a
+control you disabled are disabled too. Toggling `disabled` in the DOM yourself (on the input or a
+`<fieldset>`) is picked up automatically.
 
 **`novalidate`.** A bound `<form>` gets `novalidate` so the browser's error bubbles don't compete
 with yours. The native constraints still apply through the `html` option. `unbind()` restores the
@@ -340,7 +354,7 @@ emptied:
 ```
 
 Style errors with `[aria-invalid="true"] { border-color: crimson; }`. `unbind()` removes every
-attribute Formidate added.
+attribute Formidate added and restores the error slots (text, `hidden`, generated `id`).
 
 ## Async validation
 
@@ -350,7 +364,7 @@ field()
   .minLength(3)
   .async(
     async (value, { signal }) => {
-      const res = await fetch(`/api/username-available?u=${encodeURIComponent(value!)}`, { signal });
+      const res = await fetch(`/api/username-available?u=${encodeURIComponent(value)}`, { signal });
       const { available } = await res.json();
       return available ? null : `${value} is taken`;
     },
@@ -358,6 +372,8 @@ field()
   );
 ```
 
+- Async rules start when the form is first used (`bind()`, `subscribe()`, a value change or
+  `validate()`), not when it is created, so creating a form during a render sends no requests.
 - An async rule runs only when every sync rule (and the schema, if any) passes and the value is
   non-empty. A 2-letter username never reaches the server.
 - It re-runs only when the control's own value changes, not when other fields change.
@@ -401,14 +417,18 @@ const form = createForm({
 - **Empty inputs arrive as `null`.** A plain `z.string()` or `v.string()` reports a type error
   for an empty field. Use `.nullable()` / `v.nullable(...)` for optional fields, or give the
   schema a custom message.
+- **A list needs `field.array()`.** A schema passed on its own makes a single-value control, so a
+  checkbox group gives one string. Write `field.array().schema(z.array(z.string()).min(1))` to
+  hand the schema a `string[]`.
 - Async schemas work too. The control is `pending` while one runs, and a stale result is discarded.
   **Yup always validates asynchronously** through Standard Schema, so a Yup-backed control is briefly
   `pending` after each change; `handleSubmit` and `await form.validate()` wait for it.
 - ArkType: put `.configure({ message })` on the constraint that fails (e.g. the piped
   `type('number >= 18')`), not on the outer type.
 
-**Nested objects.** Build the value with structured input names (`address[zip]` or `address.zip`) and validate it as a whole. Each issue
-keeps its path, so errors land on the right input and error slot:
+**Nested objects.** Build the value with structured input names (`address[zip]` or `address.zip`)
+and validate it as a whole. Each issue keeps its path, so errors land on the right input and error
+slot:
 
 ```ts
 const form = createForm({
@@ -457,6 +477,33 @@ returned promise rejects. `submitting` is reset either way.
 
 You can also validate without submitting: `if (await form.validate()) …`.
 
+## Server errors
+
+Some errors only the server knows: the email is already registered, the card was declined. Hand
+them to the form with `setErrors()` and they show up like any other error (in `controls`, in the
+error slots, as `aria-invalid`):
+
+```ts
+form.handleSubmit(async (values) => {
+  const res = await fetch('/signup', { method: 'POST', body: JSON.stringify(values) });
+  if (res.status === 422) form.setErrors((await res.json()).errors);
+});
+```
+
+- **Keys are names as servers report them.** `{ email: 'Already registered' }` targets a control;
+  `{ 'address.zip': 'Unknown ZIP' }` or `{ 'rows[0][name]': '…' }` targets one input of it. That is
+  the shape Laravel, Rails and most validation libraries return, so their error object can usually
+  be passed as is. A value is one message, a list of messages, or `null` to clear. Names the form
+  doesn't have are ignored.
+- **The control becomes invalid and touched**, so the error is visible right away.
+- **The error goes away by itself** when the user changes that control's value, when the form is
+  submitted again (so the same values can be retried), or on `reset()`. `form.clearErrors(name?)`
+  removes them from code.
+- Calling `setErrors()` again for a control replaces what was set on it before.
+
+An error that belongs to no field ("Invalid email or password") is not form state: keep it in your
+own variable and render it above the form.
+
 ## Derived and input-less values
 
 A control doesn't need an input. Set its value in code and it's validated, included in
@@ -488,7 +535,7 @@ Types are inferred from the field map:
 const form = createForm({
   email: field().required().email(),
   role: field().oneOf(['admin', 'user']),
-  tags: field().array().minItems(1),
+  tags: field.array().minItems(1),
   age: z.coerce.number().int().min(18),
 });
 

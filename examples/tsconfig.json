@@ -1,0 +1,10 @@
+{
+  // The example pages and their Vite config (which runs in Node). `npm run typecheck` checks them too.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "isolatedDeclarations": false,
+    "declaration": false
+  },
+  "include": ["."]
+}

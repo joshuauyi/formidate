@@ -3,7 +3,7 @@ import type { StandardSchemaV1 } from './standard-schema';
 
 /**
  * A control's value. Inputs produce strings (blank → `null`); lists (`name[]`, checkbox groups,
- * `<select multiple>`, `.array()`) produce arrays; structured names (`address[zip]`) produce objects.
+ * `<select multiple>`, `field.array()`) produce arrays; structured names (`address[zip]`) produce objects.
  */
 export type FieldValue = string | null | FieldValue[] | { [key: string]: FieldValue };
 
@@ -111,17 +111,17 @@ export type OutputOf<T> =
 type Known<F, T> = string extends keyof F ? Partial<T> : T;
 
 export type FormValues<F extends FieldsMap> = Known<F, { [K in keyof F]: ValueOf<F[K]> }>;
+/** What `setValue`, `setValues` and `reset` accept: numbers and booleans are stored as strings (`false` as `null`). */
+export type FormInput<F extends FieldsMap> = {
+  [K in keyof FormValues<F>]?: FormValues<F>[K] | number | boolean;
+};
 export type FormOutput<F extends FieldsMap> = Known<F, { [K in keyof F]: OutputOf<F[K]> }>;
-
-export type ControlStatus = 'valid' | 'invalid' | 'pending' | 'disabled';
 
 /** Immutable snapshot of one control. */
 export interface ControlState<V = FieldValue> {
   readonly name: string;
   readonly label: string;
   readonly value: V;
-  /** All error messages (empty when valid or disabled). */
-  readonly errors: readonly string[];
   /** The first error message, or `null`. */
   readonly error: string | null;
   /** Errors with their path inside the value (useful for object/array values). */
@@ -132,12 +132,9 @@ export interface ControlState<V = FieldValue> {
   readonly pending: boolean;
   /** An input of this control lost focus, or `touch()`/submit was called. */
   readonly touched: boolean;
-  readonly untouched: boolean;
   /** The value differs from the initial value. */
   readonly dirty: boolean;
-  readonly pristine: boolean;
   readonly disabled: boolean;
-  readonly status: ControlStatus;
 }
 
 /** Immutable snapshot of the whole form. Same reference until something changes. */
@@ -158,8 +155,10 @@ export interface FormOptions {
   messages?: Partial<Messages>;
   /** Label used in messages when none is found. Default `"This field"`. */
   fallbackLabel?: string;
-  /** On `bind`, create controls for undeclared inputs and turn HTML constraint attributes into rules. Default `true`. */
+  /** On `bind`, turn HTML constraint attributes (`required`, `minlength`, …) into rules. Default `true`. */
   html?: boolean;
+  /** On `bind`, create controls for named inputs that have no declared field. Default `true`. */
+  infer?: boolean;
   /** On `bind`, manage `aria-invalid`, `aria-describedby` and `[data-formidate-error]` elements. Default `true`. */
   aria?: boolean;
   /** Focus the first invalid input after a failed submit. Default `true`. */
@@ -171,14 +170,14 @@ export interface PreventableEvent {
   preventDefault?: () => void;
 }
 
-export type SubmitHandler<F extends FieldsMap> = (
+export type SubmitHandler<F extends FieldsMap, E extends PreventableEvent = PreventableEvent> = (
   values: FormOutput<F>,
-  event?: PreventableEvent,
+  event?: E,
 ) => unknown | Promise<unknown>;
 
-export type InvalidSubmitHandler<F extends FieldsMap> = (
+export type InvalidSubmitHandler<F extends FieldsMap, E extends PreventableEvent = PreventableEvent> = (
   state: FormState<F>,
-  event?: PreventableEvent,
+  event?: E,
 ) => unknown | Promise<unknown>;
 
 export type Listener<F extends FieldsMap> = (state: FormState<F>) => void;

@@ -39,7 +39,7 @@ function Signup() {
     password: field().label('Password').required().minLength(8),
     confirm: field().label('Confirmation').required().sameAs('password'),
     // Each row's rules come from its HTML attributes; this adds the list-level rule.
-    phones: field().label('Phone numbers').array().minItems(1, 'Add at least one phone number'),
+    phones: field.array().label('Phone numbers').minItems(1, 'Add at least one phone number'),
   });
   const phonesListError = controls.phones.issues.find((issue) => issue.path.length === 0);
 

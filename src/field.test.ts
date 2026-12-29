@@ -1,13 +1,14 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { field } from './field';
 import { createForm } from './form';
+import { messagesOf } from './test-utils';
 import type { AnyField, FieldValue, OutputOf } from './types';
 
 /** Validate `value` against `f` and return its error messages. */
 function errorsOf(f: AnyField, value: FieldValue): readonly string[] {
   const form = createForm({ x: f });
   form.setValue('x', value as never);
-  return form.controls.x.errors;
+  return messagesOf(form.controls.x);
 }
 const passes = (f: AnyField, value: FieldValue) => errorsOf(f, value).length === 0;
 
@@ -58,9 +59,9 @@ describe('empty values', () => {
   it('required fails for null, blank and []', () => {
     expect(errorsOf(field().required(), null)).toEqual(['This field is required']);
     expect(passes(field().required(), '   ')).toBe(false);
-    expect(passes(field().array().required(), [])).toBe(false);
+    expect(passes(field.array().required(), [])).toBe(false);
     expect(passes(field().required(), 'x')).toBe(true);
-    expect(passes(field().array().required(), ['a'])).toBe(true);
+    expect(passes(field.array().required(), ['a'])).toBe(true);
   });
 
   it('required accepts object values', () => {
@@ -98,6 +99,9 @@ describe('string rules', () => {
     expect(passes(field().url({ protocols: ['ftp'] }), 'ftp://x.dev')).toBe(true);
     expect(passes(field().url({ protocols: ['ftp'] }), 'https://x.dev')).toBe(false);
     expect(passes(field().url({ protocols: [] }), 'mailto:a@b.c')).toBe(true);
+    // the message goes first when there are no options, as for every other rule
+    expect(errorsOf(field().url('Bad link'), 'nope')).toEqual(['Bad link']);
+    expect(errorsOf(field().url({ allowLocal: true }, 'Bad link'), 'nope')).toEqual(['Bad link']);
   });
 
   it('pattern tests the regexp and resets lastIndex for global regexps', () => {
@@ -183,23 +187,21 @@ describe('choice rules', () => {
 
 describe('array fields', () => {
   it('array() defaults to [] or the given defaults', () => {
-    expect(createForm({ x: field().array() }).values.x).toEqual([]);
-    expect(createForm({ x: field().array(['a']) }).values.x).toEqual(['a']);
+    expect(createForm({ x: field.array() }).values.x).toEqual([]);
+    expect(createForm({ x: field.array(['a']) }).values.x).toEqual(['a']);
   });
 
   it('applies string rules to each element', () => {
-    const f = field().array().email();
+    const f = field.array().email();
     expect(passes(f, ['a@b.co', 'c@d.co'])).toBe(true);
     expect(passes(f, ['a@b.co', 'nope'])).toBe(false);
     expect(passes(f, ['a@b.co', ''])).toBe(true);
   });
 
   it('minItems / maxItems count elements', () => {
-    expect(errorsOf(field().array().minItems(2), ['a'])).toEqual(['This field must have at least 2 items']);
-    expect(passes(field().array().minItems(2), ['a', 'b'])).toBe(true);
-    expect(errorsOf(field().array().maxItems(1), ['a', 'b'])).toEqual([
-      'This field must have at most 1 item',
-    ]);
+    expect(errorsOf(field.array().minItems(2), ['a'])).toEqual(['This field must have at least 2 items']);
+    expect(passes(field.array().minItems(2), ['a', 'b'])).toBe(true);
+    expect(errorsOf(field.array().maxItems(1), ['a', 'b'])).toEqual(['This field must have at most 1 item']);
     expect(passes(field().minItems(1), 'scalar')).toBe(true);
     expect(passes(field().minItems(1), null)).toBe(false);
   });
@@ -224,8 +226,8 @@ describe('immutability', () => {
     const b = createForm({ x: base });
     b.setValue('x', 'abc');
     a.setValue('x', 'abc');
-    expect(a.controls.x.errors).toEqual(['A']);
-    expect(b.controls.x.errors).toEqual([]);
+    expect(messagesOf(a.controls.x)).toEqual(['A']);
+    expect(messagesOf(b.controls.x)).toEqual([]);
   });
 });
 
@@ -272,22 +274,20 @@ describe('types', () => {
     expectTypeOf<OutputOf<typeof f>>().toEqualTypeOf<'a' | 'b' | null>();
     const g = field().required().oneOf(['a', 'b']);
     expectTypeOf<OutputOf<typeof g>>().toEqualTypeOf<'a' | 'b'>();
-    const h = field().array().oneOf(['x', 'y']);
+    const h = field.array().oneOf(['x', 'y']);
     expectTypeOf<OutputOf<typeof h>>().toEqualTypeOf<('x' | 'y')[]>();
   });
 
   it('array() is string[]', () => {
-    const f = field().array();
+    const f = field.array();
     expectTypeOf<OutputOf<typeof f>>().toEqualTypeOf<string[]>();
   });
 
   it('custom receives the typed value', () => {
-    field()
-      .array()
-      .custom((v) => {
-        expectTypeOf(v).toEqualTypeOf<string[]>();
-        return null;
-      });
+    field.array().custom((v) => {
+      expectTypeOf(v).toEqualTypeOf<string[]>();
+      return null;
+    });
   });
 });
 
@@ -297,12 +297,10 @@ describe('async rule typing', () => {
       expectTypeOf(value).toEqualTypeOf<string>();
       return null;
     });
-    field()
-      .array()
-      .async(async (value) => {
-        expectTypeOf(value).toEqualTypeOf<string[]>();
-        return null;
-      });
+    field.array().async(async (value) => {
+      expectTypeOf(value).toEqualTypeOf<string[]>();
+      return null;
+    });
   });
 });
 
@@ -350,8 +348,8 @@ describe('default messages pluralize', () => {
     expect(errorsOf(field().minLength(1), '')).toEqual([]);
     expect(errorsOf(field().length(1), 'ab')).toEqual(['This field must be exactly 1 character']);
     expect(errorsOf(field().maxLength(2), 'abc')).toEqual(['This field must be at most 2 characters']);
-    expect(errorsOf(field().array().minItems(1), [])).toEqual(['This field must have at least 1 item']);
-    expect(errorsOf(field().array().maxItems(2), ['a', 'b', 'c'])).toEqual([
+    expect(errorsOf(field.array().minItems(1), [])).toEqual(['This field must have at least 1 item']);
+    expect(errorsOf(field.array().maxItems(2), ['a', 'b', 'c'])).toEqual([
       'This field must have at most 2 items',
     ]);
   });

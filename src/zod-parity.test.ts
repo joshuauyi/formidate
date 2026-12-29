@@ -4,12 +4,13 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { field } from './field';
 import { createForm } from './form';
+import { messagesOf } from './test-utils';
 import type { AnyField } from './types';
 
 const formidate = (f: AnyField) => (value: string) => {
   const form = createForm({ x: f });
   form.setValue('x', value as never);
-  return form.controls.x.errors.length === 0;
+  return messagesOf(form.controls.x).length === 0;
 };
 const zod = (schema: z.ZodType) => (value: string) => schema.safeParse(value).success;
 

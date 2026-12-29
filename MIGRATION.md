@@ -78,19 +78,20 @@ The built-in rules now accept the same strings as their Zod 4 equivalents (`emai
 
 ### Controls
 
-| v1 `FormControl`                        | v2 `ControlState`                                                     |
-| --------------------------------------- | --------------------------------------------------------------------- |
-| `loading` / `isLoading()`               | `pending`                                                             |
-| `hasError()`                            | `invalid`                                                             |
-| `touchedAndHasError()` etc.             | `touched && invalid`                                                  |
-| `getValue()` / `setValue()`             | `value` / `form.setValue(name, value)`                                |
-| `setTouched`, `setErrors`, `setLoading` | removed (state is read-only)                                          |
-| —                                       | `error`, `issues`, `dirty`, `pristine`, `disabled`, `status`, `label` |
+| v1 `FormControl`            | v2 `ControlState`                                    |
+| --------------------------- | ---------------------------------------------------- |
+| `loading` / `isLoading()`   | `pending`                                            |
+| `hasError()`                | `invalid`                                            |
+| `touchedAndHasError()` etc. | `touched && invalid`                                 |
+| `getValue()` / `setValue()` | `value` / `form.setValue(name, value)`               |
+| `setTouched`, `setLoading`  | removed (state is read-only); use `form.touch(name)` |
+| `setErrors(errors)`         | `form.setErrors({ name: message })`                  |
+| —                           | `error`, `issues`, `dirty`, `disabled`, `label`      |
 
 ### Inputs
 
 - `formidate-control="x"` → `data-formidate-control="x"` (the bare attribute was invalid HTML).
-- Checkbox groups and `<select multiple>` produce `string[]` (declare `.array()` for typing).
+- Checkbox groups and `<select multiple>` produce `string[]` (declare `field.array()` for typing).
 - Names are parsed like servers do: `tags[]` is a list, `address[zip]` / `address.zip` an object
   (`data-formidate-control` keeps a literal name).
 - `validate.js` is no longer bundled; there are zero runtime dependencies.

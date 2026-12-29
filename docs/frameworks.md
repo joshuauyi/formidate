@@ -72,9 +72,95 @@ export function Signup() {
   Don't do both for the same field.
 - Requires React 18+. React 19 works, including ref cleanup.
 
+### Large forms: re-render only what changed
+
+`useForm` re-renders its component on every change of the form, which is fine for a handful of
+fields. In a large form, create the form with `useFormInstance` (it never re-renders) and read
+state where it is displayed. A small `FieldError` component does that for errors; write it once and
+use it in every form:
+
+```tsx
+import { field, type FieldsMap, type Form } from 'formidate';
+import { useControl, useFormInstance, useFormSelector } from 'formidate/react';
+
+// Reusable: works with any form, and `name` is checked against that form's fields.
+function FieldError<F extends FieldsMap>({ form, name }: { form: Form<F>; name: keyof F & string }) {
+  const control = useControl(form, name); // re-renders only when this control changes
+  return control?.touched && control.error ? <p role="alert">{control.error}</p> : null;
+}
+
+function SubmitButton<F extends FieldsMap>({ form }: { form: Form<F> }) {
+  const ready = useFormSelector(form, (s) => s.valid && !s.submitting);
+  return <button disabled={!ready}>Save</button>;
+}
+
+export function Profile() {
+  // Typing never re-renders Profile.
+  const { form, ref, handleSubmit } = useFormInstance({
+    email: field().label('Email').required().email(),
+    bio: field().maxLength(500),
+  });
+  return (
+    <form ref={ref} onSubmit={handleSubmit(save)}>
+      <input name="email" type="email" />
+      <FieldError form={form} name="email" />
+      <textarea name="bio" />
+      <FieldError form={form} name="bio" />
+      <SubmitButton form={form} />
+    </form>
+  );
+}
+```
+
+`useControl` is called once per field that shows state, inside the component that shows it. You
+don't need it just to show errors: an empty `<p data-formidate-error="email" />` slot is filled by
+Formidate without any hook or re-render, and `useForm` gives you every control from one call. Reach
+for `FieldError` when you want your own error markup (an icon, a UI-kit component) without
+re-rendering the whole form.
+
+A selector must return something from the snapshot (a boolean, a string, `s.controls.email`), not
+a new object or array.
+
+### Controlled components (date pickers, selects from a UI kit)
+
+A component that has no native input, or that needs its value as a prop, reads the control and
+writes with `setValue`:
+
+```tsx
+const fields = { starts: field().required().date() };
+
+function DateField({ form }: { form: Form<typeof fields> }) {
+  const control = useControl(form, 'starts');
+  return (
+    <DatePicker
+      value={control.value}
+      onChange={(value: string | null) => form.setValue('starts', value)}
+      onBlur={() => form.touch('starts')}
+      aria-invalid={control.touched && control.invalid}
+    />
+  );
+}
+```
+
+The control is declared in the field map; it doesn't need an input in the page. Values are
+strings, so convert a `Date` with `toISOString()` first.
+
+### Errors from the server
+
+```tsx
+const { form, ref, handleSubmit } = useFormInstance(fields);
+const save = handleSubmit(async (values) => {
+  const res = await fetch('/profile', { method: 'POST', body: JSON.stringify(values) });
+  if (res.status === 422) form.setErrors((await res.json()).errors); // { email: ['Already registered'] }
+});
+```
+
+See [Server errors](./guide.md#server-errors).
+
 ## Vue 3
 
-A small composable:
+A small composable (`useTemplateRef` needs Vue 3.5 or later; on older versions pass a `ref` you
+declared yourself):
 
 ```ts
 // useForm.ts
@@ -153,10 +239,11 @@ code renders on the server and hydrates in the browser:
   schemas give the same snapshot the browser starts with, so hydration matches. `useForm` uses it
   as its server snapshot.
 - **Async rules don't run during render.** Without a DOM they stay `pending` (as they are in the
-  browser's first render) and start only when you call `validate()` or `handleSubmit()`. The browser
-  starts them when the form is created there.
+  browser's first render) and start only when you call `validate()` or `handleSubmit()`. In the
+  browser they start when the form is first used (bound or subscribed to), never while rendering.
 - **After hydration** `bind()` reads the inputs, so anything typed before the JavaScript loaded is
-  kept.
+  kept. The exception is a control with a default (`field('free')`): its default is written into
+  the input, so render that input with the same value.
 - **Server-side validation** reuses the same fields: `form.setValues(data)`, then
   `await form.validate()` (async rules included) or `form.handleSubmit(save)()`.
 - Create forms inside components (or per request), not at module scope: a module-level form on the

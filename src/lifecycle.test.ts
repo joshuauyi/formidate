@@ -1,20 +1,7 @@
 // Memory, re-render and dynamic-list edge cases.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createForm, field } from './index';
-
-const tick = () => new Promise<void>((r) => setTimeout(r, 0));
-
-function mount(html: string): HTMLFormElement {
-  const host = document.createElement('div');
-  host.innerHTML = html;
-  document.body.append(host);
-  return host.querySelector('form')!;
-}
-const type = (el: HTMLInputElement, value: string) => {
-  el.value = value;
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-};
-const blur = (el: HTMLElement) => el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+import { blur, mount, submit, tick, type } from './test-utils';
 
 afterEach(() => {
   document.body.innerHTML = '';
@@ -86,7 +73,7 @@ describe('dynamic lists', () => {
 
   it('a declared list with all its rows removed has no rules left from those rows', async () => {
     const el = mount('<form><div class="rows"><div><input name="phones[]" required></div></div></form>');
-    const form = createForm({ phones: field().array() });
+    const form = createForm({ phones: field.array() });
     form.bind(el);
     expect(form.valid).toBe(false);
     el.querySelector('.rows > div')!.remove();
@@ -120,9 +107,7 @@ describe('seamless', () => {
     const el = mount('<form><input name="email" required><button>go</button></form>');
     createForm().bind(el);
     el.querySelector('input')!.value = 'a@b.co';
-    const event = new Event('submit', { cancelable: true });
-    el.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(false);
+    expect(submit(el).defaultPrevented).toBe(false);
   });
 
   it('does not notify listeners when nothing changed', () => {
@@ -142,12 +127,6 @@ describe('seamless', () => {
 });
 
 describe('independent review findings', () => {
-  const submit = (el: HTMLFormElement) => {
-    const event = new Event('submit', { cancelable: true });
-    el.dispatchEvent(event);
-    return event.defaultPrevented;
-  };
-
   it('leaves disabled inputs out of a control, like FormData', () => {
     const el = mount(`<form>
       <input name="emails[]" type="email" value="ok@x.com"><input name="emails[]" type="email" value="bad" disabled>
@@ -157,7 +136,7 @@ describe('independent review findings', () => {
     form.bind(el);
     expect(form.values).toEqual({ emails: ['ok@x.com'], tags: ['a'] });
     expect(form.valid).toBe(true);
-    expect(submit(el)).toBe(false);
+    expect(submit(el).defaultPrevented).toBe(false);
   });
 
   it('ignores an unparsable date min/max instead of throwing', async () => {
