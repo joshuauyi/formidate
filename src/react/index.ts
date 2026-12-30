@@ -1,6 +1,14 @@
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import { createForm, Form } from '../form';
-import type { DynamicFields, FieldsMap, FormOptions, FormState } from '../types';
+import type {
+  ControlName,
+  ControlState,
+  DynamicFields,
+  FieldsMap,
+  FormOptions,
+  FormState,
+  ValueAt,
+} from '../types';
 
 export interface UseFormInstanceResult<F extends FieldsMap> {
   /** The underlying form — `form.setValue()`, `form.reset()`, `form.disable()`, … */
@@ -80,13 +88,15 @@ export function useFormSelector<F extends FieldsMap, T>(
 }
 
 /**
- * Read one control's state; the component re-renders only when that control changes.
+ * Read the state at one name; the component re-renders only when it changes. Takes any name, like
+ * `form.control()`: `email`, `address.zip`, `guests[0].name`.
  *
  * @example const email = useControl(form, 'email'); // email.error, email.touched, email.value, …
  */
-export function useControl<F extends FieldsMap, K extends keyof F & string>(
+export function useControl<F extends FieldsMap, N extends ControlName<F>>(
   form: Form<F>,
-  name: K,
-): FormState<F>['controls'][K] {
-  return useFormSelector(form, (s) => s.controls[name]);
+  name: N,
+): ControlState<ValueAt<F, N>> {
+  const read = () => form.control(name);
+  return useSyncExternalStore(form.subscribe, read, read);
 }

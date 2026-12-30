@@ -8,14 +8,10 @@ Breaking changes (v2 is still in beta):
   or a schema set before it. Write `field.array().minItems(1)` instead of `field().array().minItems(1)`.
 - `url('message')` now works like every other rule; options still go first when you have them:
   `url({ allowLocal: true }, 'message')`.
-- `ControlState.untouched`, `ControlState.pristine`, `ControlState.status` and `ControlState.errors`
-  are removed; use `!touched`, `!dirty`, the `disabled` / `pending` / `invalid` / `valid` flags, and
-  `error` (first message) or `issues.map((i) => i.message)` (all of them).
-- Declaring a control whose name contains a path (`'address.zip'`, `'rows[0]'`) throws: such inputs
-  belong to the control `address` / `rows`, so the declared one could never bind.
+- `ControlState.untouched` and `ControlState.pristine` are removed; use `!touched` and `!dirty`.
 - The `html` option now only controls rules from HTML attributes. Creating controls for undeclared
-  inputs has its own option, `infer` (default `true`): `{ infer: false }` gives a form exactly the
-  controls you declared and keeps their attribute rules.
+  inputs has its own option, `infer` (default `true`): `{ infer: false }` reads only inputs at or
+  under a name you declared and keeps their attribute rules.
 - Async rules start when the form is first used (`bind()`, `subscribe()`, a value change or
   `validate()`), not when it is created, so a React render no longer sends requests.
 

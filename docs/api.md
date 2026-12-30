@@ -49,7 +49,7 @@ a template string or `(ctx: MessageContext) => string`.
 | `notOneOf(values, message?)`                                      | `notOneOf`         |                                                                                                                                 |
 | `minItems(n, message?)`                                           | `minItems`         | Non-empty entries (blank list rows don't count)                                                                                 |
 | `maxItems(n, message?)`                                           | `maxItems`         |                                                                                                                                 |
-| `sameAs(name, message?)`                                          | `sameAs`           | Equal to another control's value; `{target}` is that control's label                                                            |
+| `sameAs(name, message?)`                                          | `sameAs`           | Equal to the value at another name (`'password'`, `'account.password'`); `{target}` is its label                                |
 | `custom(rule)`                                                    | —                  | `(value, { values, name }) => string \| null \| undefined`; stackable; runs for empty values                                    |
 | `async(rule, { debounce? })`                                      | `async` (on throw) | `(value, { values, name, signal }) => Promise<string \| null \| undefined>`; see [async](./guide.md#async-validation)           |
 | `schema(schema)`                                                  | —                  | Any Standard Schema. Chained built-in rules still run (HTML-attribute rules are not added); `Output` becomes the schema output  |
@@ -95,46 +95,48 @@ languages, override the message with your own template or a function.
 createForm<F extends FieldsMap = DynamicFields>(fields?: F, options?: FormOptions): Form<F>
 ```
 
-`fields` maps each control name to a `Field` or any Standard Schema. With no fields, controls come
-from the bound HTML. They don't exist before `bind()` (or on the server), so their types are
+`fields` maps each [name](./guide.md#names) (`email`, `'address.zip'`, `'guests[].name'`) to a `Field` or any Standard Schema.
+A name must be written in its one canonical form, and can't have a `__proto__`, `constructor` or `prototype` segment; otherwise `createForm` throws.
+With no fields, controls come from the bound HTML. They don't exist before `bind()` (or on the server), so their types are
 optional: `form.controls.email?.error`.
 
 ## `Form`
 
 ### State (read-only)
 
-| Member                                                | Type                                                                                          |
-| ----------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `getState()`                                          | `FormState<F>`: the same object until something changes                                       |
-| `values`                                              | `FormValues<F>`: every control's value, disabled ones included                                |
-| `controls`                                            | `{ [K in keyof F]: ControlState<ValueOf<F[K]>> }`                                             |
-| `valid` / `invalid` / `pending` / `dirty` / `touched` | `boolean`, aggregated over enabled controls                                                   |
-| `submitting` / `submitCount`                          | `boolean` / `number`: a `handleSubmit` handler is running / attempts since the last `reset()` |
-| `subscribe(listener)`                                 | `(state) => void`; called immediately and after every change. Returns `unsubscribe()`         |
+| Member                                                | Type                                                                                                                   |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `getState()`                                          | `FormState<F>`: the same object until something changes                                                                |
+| `values`                                              | `FormValues<F>`: one nested object, disabled values included                                                           |
+| `controls`                                            | A `ControlState` per declared field (a `[]` name: one per row) and per input in the page, by name                      |
+| `control(name)`                                       | `ControlState<ValueAt<F, Name>>` at any name: a control, or any other path (its value, and every issue at or under it) |
+| `valid` / `invalid` / `pending` / `dirty` / `touched` | `boolean`, aggregated over enabled controls                                                                            |
+| `submitting` / `submitCount`                          | `boolean` / `number`: a `handleSubmit` handler is running / attempts since the last `reset()`                          |
+| `subscribe(listener)`                                 | `(state) => void`; called immediately and after every change. Returns `unsubscribe()`                                  |
 
 `getState`, `subscribe`, `handleSubmit` and `unbind` are bound to the instance, so you can pass
 them around (`useSyncExternalStore(form.subscribe, form.getState)`).
 
 ### Commands
 
-| Method                              | Description                                                                                                                                                                                                    |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `setValue(name, value)`             | Sets the value and validates. Written into bound inputs. Numbers/booleans become strings; blank becomes `null`                                                                                                 |
-| `setValues(partial)`                | Same for several controls; unknown names are ignored                                                                                                                                                           |
-| `validate()`                        | `Promise<boolean>`: runs every rule, skips debounces, waits for async rules and schemas                                                                                                                        |
-| `handleSubmit(onValid, onInvalid?)` | Returns `(event?) => Promise<void>`. See [Submitting](./guide.md#submitting)                                                                                                                                   |
-| `reset(values?)`                    | Optionally sets new initial values, then restores them, clears touched/dirty/`submitCount`, cancels async rules and re-validates                                                                               |
-| `setErrors(errors)`                 | Shows errors from outside the rules (the server's). Keys are control or input names (`email`, `address.zip`); values a message, a list, or `null`. See [Server errors](./guide.md#server-errors)               |
-| `clearErrors(name?)`                | Removes the errors set with `setErrors()` from one control, or all                                                                                                                                             |
-| `touch(name?)` / `untouch(name?)`   | One control, or all of them                                                                                                                                                                                    |
-| `disable(name)` / `enable(name)`    | Excludes/includes a control; sets the bound inputs' `disabled` property                                                                                                                                        |
-| `addFields(fields)`                 | Adds or replaces controls; returns the form typed `Form<F & G>`                                                                                                                                                |
-| `removeFields(...names)`            | While bound, controls whose inputs remain come back as inferred controls                                                                                                                                       |
-| `bind(target: Element \| string)`   | Binds to a form or container. Returns `unbind`                                                                                                                                                                 |
-| `refresh()`                         | Re-scans the bound inputs. Runs automatically when inputs are added or removed or their attributes change, so it is rarely needed (a changed `<label>` text, or a `form="id"` input outside the bound element) |
-| `unbind()`                          | Removes listeners, `novalidate`, `aria-invalid` and the `aria-describedby` ids it added; restores the error slots                                                                                              |
+| Method                              | Description                                                                                                                                                                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `setValue(name, value)`             | Sets the value at a name and validates. Written into bound inputs at and under it. Numbers/booleans become strings; blank becomes `null`                                                                                  |
+| `setValues(values)`                 | Same for several names (`{ email, 'address.zip': … }`); names the form doesn't know are ignored                                                                                                                           |
+| `validate()`                        | `Promise<boolean>`: runs every rule, skips debounces, waits for async rules and schemas                                                                                                                                   |
+| `handleSubmit(onValid, onInvalid?)` | Returns `(event?) => Promise<void>`. See [Submitting](./guide.md#submitting)                                                                                                                                              |
+| `reset(values?)`                    | Optionally sets new initial values (by name), then restores them, clears touched/dirty/`submitCount`, cancels async rules and re-validates                                                                                |
+| `setErrors(errors)`                 | Shows errors from outside the rules (the server's). Keys are names, also in server spelling (`email`, `address.zip`, `rows[0][name]`); values a message, a list, or `null`. See [Server errors](./guide.md#server-errors) |
+| `clearErrors(name?)`                | Removes the errors set with `setErrors()` at and under a name, or all                                                                                                                                                     |
+| `touch(name?)` / `untouch(name?)`   | A name and everything under it, or the whole form                                                                                                                                                                         |
+| `disable(name)` / `enable(name)`    | Excludes/includes a name and everything under it; sets the bound inputs' `disabled` property                                                                                                                              |
+| `addFields(fields)`                 | Adds or replaces fields; returns the form typed `Form<F & G>`                                                                                                                                                             |
+| `removeFields(...names)`            | Removes declared fields. While bound, inputs that remain keep a control of their own (`infer: true`)                                                                                                                      |
+| `bind(target: Element \| string)`   | Binds to a form or container. Returns `unbind`                                                                                                                                                                            |
+| `refresh()`                         | Re-scans the bound inputs. Runs automatically when inputs are added or removed or their attributes change, so it is rarely needed (a changed `<label>` text, or a `form="id"` input outside the bound element)            |
+| `unbind()`                          | Removes listeners, `novalidate`, `aria-invalid` and the `aria-describedby` ids it added; restores the error slots                                                                                                         |
 
-`onValid(values: FormOutput<F>, event?)`: disabled controls are left out of `values`.
+`onValid(values: FormOutput<F>, event?)`: disabled names are left out of `values`.
 `onInvalid(state: FormState<F>, event?)`.
 
 ## `FormOptions`
@@ -175,14 +177,16 @@ interface ControlState<V> {
   name: string;
   label: string;
   value: V;
+  errors: readonly string[];
   error: string | null;
   issues: readonly Issue[];
   valid: boolean;
   invalid: boolean;
   pending: boolean;
-  touched: boolean;
-  dirty: boolean;
+  touched: boolean; // untouched is !touched
+  dirty: boolean; // pristine is !dirty
   disabled: boolean;
+  status: 'valid' | 'invalid' | 'pending' | 'disabled';
 }
 
 interface Issue {
@@ -195,35 +199,36 @@ All snapshots are frozen. Unchanged controls keep their previous object.
 
 ## Types
 
-| Type                                                                                       |                                                                                      |
-| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| `FieldValue`                                                                               | `string \| null \| FieldValue[] \| { [key: string]: FieldValue }`                    |
-| `Values`                                                                                   | `Record<string, FieldValue>`                                                         |
-| `FieldsMap`                                                                                | `Record<string, Field \| StandardSchemaV1>`                                          |
-| `DynamicFields`                                                                            | Default field map for zero-config forms                                              |
-| `FormValues<F>` / `FormInput<F>` / `FormOutput<F>`                                         | Held values / values `setValues()` and `reset()` accept / values delivered on submit |
-| `ValueOf<T>` / `OutputOf<T>`                                                               | The same, for a single field                                                         |
-| `FormState<F>` / `ControlState<V>` / `Issue`                                               | Snapshots                                                                            |
-| `FormOptions` / `Messages` / `Message` / `MessageContext` / `RuleName`                     | Options and messages                                                                 |
-| `CustomRule<V>` / `AsyncRule<V>` / `RuleContext` / `AsyncRuleContext` / `AsyncRuleOptions` | Your own rules                                                                       |
-| `SubmitHandler<F, E>` / `InvalidSubmitHandler<F, E>` / `PreventableEvent` / `Listener<F>`  | Handlers. `E` is the event type your handler declares (default `PreventableEvent`)   |
-| `StandardSchemaV1`                                                                         | The Standard Schema v1 interface (types only)                                        |
+| Type                                                                                       |                                                                                                                 |
+| ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `FieldValue`                                                                               | `string \| null \| FieldValue[] \| { [key: string]: FieldValue }`                                               |
+| `Values`                                                                                   | `Record<string, FieldValue>`                                                                                    |
+| `FieldsMap`                                                                                | `Record<string, Field \| StandardSchemaV1>`                                                                     |
+| `DynamicFields`                                                                            | Default field map for zero-config forms                                                                         |
+| `FormValues<F>` / `FormInput<F>` / `FormOutput<F>`                                         | Held values / values `setValues()` and `reset()` accept / values delivered on submit                            |
+| `ValueOf<T>` / `OutputOf<T>`                                                               | The same, for a single field                                                                                    |
+| `ControlName<F>` / `ValueAt<F, Name>`                                                      | Every name of a form (`'email'`, `'address.zip'`, `` `guests[${number}].name` ``) / the type of the value there |
+| `FormState<F>` / `ControlState<V>` / `ControlStatus` / `Issue`                             | Snapshots                                                                                                       |
+| `FormOptions` / `Messages` / `Message` / `MessageContext` / `RuleName`                     | Options and messages                                                                                            |
+| `CustomRule<V>` / `AsyncRule<V>` / `RuleContext` / `AsyncRuleContext` / `AsyncRuleOptions` | Your own rules                                                                                                  |
+| `SubmitHandler<F, E>` / `InvalidSubmitHandler<F, E>` / `PreventableEvent` / `Listener<F>`  | Handlers. `E` is the event type your handler declares (default `PreventableEvent`)                              |
+| `StandardSchemaV1`                                                                         | The Standard Schema v1 interface (types only)                                                                   |
 
 ## React hooks — `formidate/react`
 
 ```ts
 useForm<F>(fields?: F | Form<F>, options?: FormOptions): UseFormResult<F>
 useFormInstance<F>(fields?: F | Form<F>, options?: FormOptions): UseFormInstanceResult<F>
-useControl<F, K>(form: Form<F>, name: K): ControlState
+useControl<F, Name>(form: Form<F>, name: Name): ControlState<ValueAt<F, Name>> // any name, like form.control()
 useFormSelector<F, T>(form: Form<F>, selector: (state: FormState<F>) => T): T
 ```
 
-| Hook                                 | Re-renders the component        | Returns                                                            |
-| ------------------------------------ | ------------------------------- | ------------------------------------------------------------------ |
-| `useForm(fields?, options?)`         | On every change of the form     | The current `FormState` spread, plus `form`, `ref`, `handleSubmit` |
-| `useFormInstance(fields?, options?)` | Never                           | `form`, `ref`, `handleSubmit`                                      |
-| `useControl(form, name)`             | When that control changes       | Its `ControlState`                                                 |
-| `useFormSelector(form, selector)`    | When the selected value changes | `selector(state)`                                                  |
+| Hook                                 | Re-renders the component            | Returns                                                                         |
+| ------------------------------------ | ----------------------------------- | ------------------------------------------------------------------------------- |
+| `useForm(fields?, options?)`         | On every change of the form         | The current `FormState` spread, plus `form`, `ref`, `handleSubmit`              |
+| `useFormInstance(fields?, options?)` | Never                               | `form`, `ref`, `handleSubmit`                                                   |
+| `useControl(form, name)`             | When the state at that name changes | Its `ControlState` (any name: `'address.zip'`, `'guests[0].name'`, `'address'`) |
+| `useFormSelector(form, selector)`    | When the selected value changes     | `selector(state)`                                                               |
 
 `useForm` and `useFormInstance` create the form once (later changes to `fields`/`options` are
 ignored), or use the `Form` you pass in.

@@ -92,6 +92,7 @@ describe('state snapshots', () => {
       name: 'a',
       label: 'A',
       value: null,
+      errors: ['A is required'],
       error: 'A is required',
       valid: false,
       invalid: true,
@@ -99,6 +100,7 @@ describe('state snapshots', () => {
       touched: false,
       dirty: false,
       disabled: false,
+      status: 'invalid',
     });
     form.setValue('a', 'ok');
     expect(form.controls.a).toMatchObject({ error: null, valid: true, dirty: true });
@@ -189,7 +191,8 @@ describe('disable / enable', () => {
       disabled: true,
       valid: true,
       invalid: false,
-      error: null,
+      errors: [],
+      status: 'disabled',
     });
     expect(form.valid).toBe(true);
     const onValid = vi.fn();
@@ -337,7 +340,7 @@ describe('async rules', () => {
         .async(second),
     });
     form.setValue('u', 'taken');
-    expect(form.controls.u).toMatchObject({ pending: true, valid: false, invalid: false });
+    expect(form.controls.u).toMatchObject({ pending: true, status: 'pending', valid: false, invalid: false });
     expect(form.valid).toBe(false);
     await form.validate();
     expect(messagesOf(form.controls.u)).toEqual(['Already taken']);

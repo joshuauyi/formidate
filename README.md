@@ -16,7 +16,7 @@ createForm().bind('#signup'); // validates from the form's own HTML attributes
 ## Why
 
 - **Zero config.** `required`, `type="email"`, `minlength`, `min`, `pattern` and friends become rules. No schema needed.
-- **Small.** About 9 kB (minified + brotli), with zero dependencies.
+- **Small.** Under 11 kB (minified + brotli), with zero dependencies.
 - **Works anywhere.** It's plain DOM plus a store (`subscribe`/`getState`). React hooks ship in the package; Vue and Svelte need about five lines.
 - **Works with schema libraries.** Pass any [Standard Schema](https://standardschema.dev) (Zod, Valibot, Yup, ArkType, …) instead of a field.
 - **Accessible by default.** It sets `aria-invalid` and wires `aria-describedby` to your error elements, and focuses the first invalid input when a submit fails.
@@ -142,22 +142,23 @@ mirror the form into a `shallowRef` with `form.subscribe(...)`. Both recipes are
 
 ## Common tasks
 
-| I want to…                                   | Use                                                             | Read more                                                                                   |
-| -------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Make a field mandatory                       | `required` attribute, or `field().required()`                   | [Rules](./docs/guide.md#rules)                                                              |
-| Change an error message                      | `field().minLength(8, 'Too short')`                             | [Messages](./docs/guide.md#messages-labels-and-i18n)                                        |
-| Translate every message                      | `configure({ messages: { required: '…' } })`                    | [Messages](./docs/guide.md#messages-labels-and-i18n)                                        |
-| Confirm a password                           | `field().sameAs('password')`                                    | [Rules](./docs/guide.md#rules)                                                              |
-| Check a value on the server while typing     | `field().async(fn, { debounce: 300 })`                          | [Async validation](./docs/guide.md#async-validation)                                        |
-| Write my own rule                            | `field().custom((value, { values }) => 'message' or null)`      | [Rules](./docs/guide.md#rules)                                                              |
-| Run code only when the form is valid         | `form.handleSubmit(onValid, onInvalid?)`                        | [Submitting](./docs/guide.md#submitting)                                                    |
-| Show errors returned by the server           | `form.setErrors({ email: 'Already registered' })`               | [Server errors](./docs/guide.md#server-errors)                                              |
-| Disable the submit button while invalid      | `form.subscribe(({ valid }) => { button.disabled = !valid })`   | [Frameworks](./docs/frameworks.md#vanilla-js)                                               |
-| Set or clear values from code                | `form.setValue(name, value)`, `form.reset()`                    | [API](./docs/api.md#commands)                                                               |
-| Keep a large React form fast                 | `useFormInstance()` with `useControl(form, name)`               | [React](./docs/frameworks.md#large-forms-re-render-only-what-changed)                       |
-| Add and remove rows (`emails[]`, `rows[0]…`) | Just add or remove the inputs; they are picked up automatically | [Binding to the DOM](./docs/guide.md#binding-to-the-dom)                                    |
-| Get numbers or nested objects on submit      | A schema: `z.coerce.number()`, `z.object({ … })`                | [Schemas](./docs/guide.md#schemas)                                                          |
-| Validate the same fields on the server       | `form.setValues(data)`, then `await form.validate()`            | [Server rendering](./docs/frameworks.md#server-rendering-nextjs-nuxt-sveltekit-remix-astro) |
+| I want to…                                                    | Use                                                                        | Read more                                                                                   |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Make a field mandatory                                        | `required` attribute, or `field().required()`                              | [Rules](./docs/guide.md#rules)                                                              |
+| Change an error message                                       | `field().minLength(8, 'Too short')`                                        | [Messages](./docs/guide.md#messages-labels-and-i18n)                                        |
+| Translate every message                                       | `configure({ messages: { required: '…' } })`                               | [Messages](./docs/guide.md#messages-labels-and-i18n)                                        |
+| Confirm a password                                            | `field().sameAs('password')`                                               | [Rules](./docs/guide.md#rules)                                                              |
+| Check a value on the server while typing                      | `field().async(fn, { debounce: 300 })`                                     | [Async validation](./docs/guide.md#async-validation)                                        |
+| Write my own rule                                             | `field().custom((value, { values }) => 'message' or null)`                 | [Rules](./docs/guide.md#rules)                                                              |
+| Run code only when the form is valid                          | `form.handleSubmit(onValid, onInvalid?)`                                   | [Submitting](./docs/guide.md#submitting)                                                    |
+| Show errors returned by the server                            | `form.setErrors({ email: 'Already registered' })`                          | [Server errors](./docs/guide.md#server-errors)                                              |
+| Disable the submit button while invalid                       | `form.subscribe(({ valid }) => { button.disabled = !valid })`              | [Frameworks](./docs/frameworks.md#vanilla-js)                                               |
+| Set or clear values from code                                 | `form.setValue(name, value)`, `form.reset()`                               | [API](./docs/api.md#commands)                                                               |
+| Keep a large React form fast                                  | `useFormInstance()` with `useControl(form, name)`                          | [React](./docs/frameworks.md#large-forms-re-render-only-what-changed)                       |
+| Add and remove rows (`emails[]`, `rows[0]…`)                  | Just add or remove the inputs; they are picked up automatically            | [Binding to the DOM](./docs/guide.md#binding-to-the-dom)                                    |
+| Validate nested inputs (`address.zip`, each `guests[i].name`) | `'address.zip': field().required()`, `'guests[].name': field().required()` | [Names](./docs/guide.md#names)                                                              |
+| Get numbers or nested objects on submit                       | A schema: `z.coerce.number()`, `z.object({ … })`                           | [Schemas](./docs/guide.md#schemas)                                                          |
+| Validate the same fields on the server                        | `form.setValues(data)`, then `await form.validate()`                       | [Server rendering](./docs/frameworks.md#server-rendering-nextjs-nuxt-sveltekit-remix-astro) |
 
 ## Using a schema
 

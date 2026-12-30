@@ -11,7 +11,9 @@ export type {
   AsyncRule,
   AsyncRuleContext,
   AsyncRuleOptions,
+  ControlName,
   ControlState,
+  ControlStatus,
   CustomRule,
   DynamicFields,
   FieldsMap,
@@ -32,6 +34,7 @@ export type {
   RuleContext,
   RuleName,
   SubmitHandler,
+  ValueAt,
   ValueOf,
   Values,
 } from './types';

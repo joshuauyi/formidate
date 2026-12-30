@@ -111,7 +111,7 @@
       "name": "core (createForm + field)",
       "path": "dist/index.js",
       "import": "{ createForm, field }",
-      "limit": "9.25 kB"
+      "limit": "11 kB"
     },
     {
       "name": "react hook",
@@ -120,12 +120,12 @@
       "ignore": [
         "react"
       ],
-      "limit": "9.5 kB"
+      "limit": "11 kB"
     },
     {
       "name": "CDN bundle",
       "path": "dist/formidate.iife.js",
-      "limit": "9.5 kB"
+      "limit": "11 kB"
     }
   ]
 }

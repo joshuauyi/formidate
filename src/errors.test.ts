@@ -78,7 +78,10 @@ describe('setErrors / clearErrors', () => {
     expect(zip!.getAttribute('aria-invalid')).toBe('true');
     expect(form.querySelector('[data-formidate-error="address.zip"]')!.textContent).toBe('Unknown ZIP code');
     expect(form.querySelector('[data-formidate-error="address.street"]')!.textContent).toBe('No such street');
+    // each error stays until the value at its own path changes
     type(zip!, '12345');
+    expect(messagesOf(f.controls.address)).toEqual(['No such street']);
+    type(street!, '2 Main St');
     expect(f.valid).toBe(true);
     expect(street!.hasAttribute('aria-invalid')).toBe(false);
   });

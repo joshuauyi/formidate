@@ -245,7 +245,8 @@ describe('second review regressions', () => {
     expect(f.values.emails).toEqual(['a@b.co', 'c@d.co', null]);
     f.enable('emails');
     expect(f.values.emails).toEqual(['a@b.co', 'c@d.co', null]);
-    expect(f.controls.emails?.disabled).toBe(false);
+    expect(f.control('emails').disabled).toBe(false);
+    expect(f.controls['emails[2]']?.disabled).toBe(false);
   });
 
   it('follows the disabled attribute again after enable()', () => {
@@ -306,11 +307,6 @@ describe('second review regressions', () => {
     expect(input.hasAttribute('aria-describedby')).toBe(false);
   });
 
-  it('rejects a declared name that inputs can never bind to', () => {
-    expect(() => createForm({ 'address.zip': field() })).toThrow(/belong to "address"/);
-    expect(() => createForm().addFields({ 'rows[0]': field() })).toThrow(/belong to "rows"/);
-  });
-
   it('empties a control once when its inputs leave, then keeps values set from code', async () => {
     const form = mount('<form><input name="email" value="a@b.co"><span></span></form>');
     const f = createForm({ email: field() });
@@ -366,13 +362,13 @@ describe('third review regressions', () => {
   });
 
   it('does not re-scan for attribute changes on other elements', async () => {
-    const form = mount('<form><input name="emails[]"><button>Save</button></form>');
-    const f = createForm({ emails: field.array() });
+    const form = mount('<form><label>Old <input name="a"></label><button>Save</button></form>');
+    const f = createForm();
     f.bind(form);
-    f.setValue('emails', ['a@b.co', 'c@d.co']);
+    q(form, 'label').firstChild!.textContent = 'New '; // text changes are not followed: a re-scan would read it
     q<HTMLButtonElement>(form, 'button').disabled = true;
     await tick();
-    expect(f.values.emails).toEqual(['a@b.co', 'c@d.co']);
+    expect(f.controls.a?.label).toBe('Old');
   });
 
   it('enables a declared control again when its disabled input is removed', async () => {

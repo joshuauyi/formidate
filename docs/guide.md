@@ -20,8 +20,8 @@ option in tables.
 
 ## Forms and controls
 
-A **form** holds one **control** per field name. You declare controls in code, let Formidate
-discover them from the HTML, or both:
+A **form** holds your values and one **control** for each field: its value, errors and state.
+You declare fields in code, let Formidate discover them from the HTML, or both:
 
 ```ts
 import { createForm, field } from 'formidate';
@@ -30,8 +30,10 @@ const form = createForm({ email: field().required().email() }); // declared
 form.bind('#signup'); // undeclared named inputs in #signup become controls too
 ```
 
-A control is named after the first part of its inputs' names: `address.zip` and `address[city]`
-both belong to the control `address`. Declaring `'address.zip'` as a control throws.
+**A name is a path into the form's values.**
+`email` is `values.email`, `address.zip` is `values.address.zip`, and `guests[0].name` is `values.guests[0].name`.
+The same names are used everywhere: for the fields you declare, for the inputs in the page, for error slots, and for every method that takes a name.
+See [Names](#names).
 
 Every read (`form.values`, `form.controls`, `form.valid`, `form.getState()`) returns an
 **immutable snapshot**. A snapshot keeps the same reference until something changes, and
@@ -43,23 +45,28 @@ const stop = form.subscribe((state) => render(state)); // runs now, then after e
 
 ## Control state
 
-`form.controls.<name>` is a `ControlState`:
+`form.controls[name]` is a `ControlState`.
+There is one for every field you declared and every input in the page:
 
-| Property   | Meaning                                                                                                         |
-| ---------- | --------------------------------------------------------------------------------------------------------------- |
-| `value`    | Current value: `string \| null`, `string[]` for lists, or an object/array for structured names (`a[b]`, `a[0]`) |
-| `error`    | The first error message (`null` when valid)                                                                     |
-| `issues`   | Errors with their `path` inside the value (for object/array values)                                             |
-| `dirty`    | The value differs from its initial value (changing it back clears it again)                                     |
-| `touched`  | The user focused the field and left it, or `touch()`/a submit marked it                                         |
-| `valid`    | Passes every rule and nothing is running                                                                        |
-| `invalid`  | Fails at least one rule                                                                                         |
-| `pending`  | A schema or async rule is running or waiting out its debounce, e.g. a "username available?" request             |
-| `disabled` | Excluded from validation and from the submitted values                                                          |
-| `label`    | The label used in messages                                                                                      |
+| Property           | Meaning                                                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `value`            | The value at that name: `string \| null`, `string[]` for lists, or an object/array when the name has names under it |
+| `errors` / `error` | All error messages / the first one (`null` when valid)                                                              |
+| `issues`           | Every error at or under that name, with its `path` inside the value (`[]` for the control itself)                   |
+| `dirty`            | The value differs from its initial value (changing it back clears it again). "Pristine" is `!dirty`                 |
+| `touched`          | The user focused the field and left it, or `touch()`/a submit marked it. "Untouched" is `!touched`                  |
+| `valid`            | Passes every rule and nothing is running                                                                            |
+| `invalid`          | Fails at least one rule                                                                                             |
+| `pending`          | A schema or async rule is running or waiting out its debounce, e.g. a "username available?" request                 |
+| `disabled`         | Excluded from validation and from the submitted values                                                              |
+| `status`           | `'disabled'`, else `'pending'`, else `'invalid'`, else `'valid'`: handy as a class name                             |
+| `label`            | The label used in messages                                                                                          |
 
 While a control is `pending` it is neither `valid` nor `invalid`. A disabled control has no errors
 and counts as valid.
+
+`form.control(name)` reads the state at **any** name, also one that has no control of its own.
+With inputs `address.street` and `address.zip`, `form.control('address')` gives the object value, every issue under it, and whether anything under it is touched, dirty or pending.
 
 The form-level `valid`, `invalid`, `pending`, `dirty` and `touched` aggregate the enabled controls.
 `submitting` and `submitCount` track `handleSubmit`.
@@ -145,9 +152,81 @@ values, which makes "required if…" rules possible:
 field().custom((value, { values }) => (values.contact === 'phone' && !value ? 'Enter a phone number' : null));
 ```
 
-**Object values** (from structured names like `address[zip]`) are checked as a whole only by
-`required`, `custom`, `async`, `sameAs` and schemas. Each input inside them is still checked by its
-own HTML attributes (see below). Validate the whole shape with a [schema](#schemas).
+**Object and list values** are checked as a whole only by `required`, `minItems`/`maxItems`, `custom`, `async`, `sameAs` and schemas.
+The inputs under them are controls of their own, each checked by its own rules and HTML attributes.
+
+### Names
+
+A field is declared under the name of what it validates.
+Values stay nested, and every declared name is a control:
+
+```ts
+const form = createForm({
+  email: field().required().email(),
+  'address.street': field().label('Street').required(),
+  'address.zip': field()
+    .label('ZIP')
+    .required()
+    .pattern(/^\d{5}$/, 'Enter a 5-digit ZIP'),
+  guests: field.array().minItems(1), // the list itself
+  'guests[].name': field().label('Guest name').required(), // every row
+  'guests[].email': field().email().async(isTaken),
+});
+
+form.values.address; // { street: '12 Main St', zip: '123' }
+form.controls['address.zip'].error; // 'Enter a 5-digit ZIP'
+form.controls['guests[1].name']?.touched; // one control per row that exists
+form.control('address').issues; // [{ message: 'Enter a 5-digit ZIP', path: ['zip'] }]
+```
+
+```html
+<input name="address.zip" />
+<p data-formidate-error="address.zip"></p>
+
+<input name="guests[0].name" />
+<p data-formidate-error="guests[0].name"></p>
+```
+
+**How names are written**
+
+| Name             | Points at                                                     |
+| ---------------- | ------------------------------------------------------------- |
+| `email`          | `values.email`                                                |
+| `address.zip`    | `values.address.zip`                                          |
+| `guests[0].name` | `values.guests[0].name` (a number up to 999 is a list index)  |
+| `guests[].name`  | the `name` of every row of `guests` that exists, now or later |
+| `emails[]`       | every item of the list `emails`                               |
+
+- In code, names are written exactly like this.
+  Declaring `'address[zip]'` throws and tells you to write `'address.zip'`, so a name has one spelling in your code and in `form.controls`.
+- Input `name` attributes may also use the bracket style servers parse (`address[zip]`, `guests[0][name]`) or dots for indexes (`guests.0.name`).
+  They point at the same path, and the control is listed under the name as written above.
+- A number above 999 or with a leading zero is a key, not an index: `qty[1532]` gives `{ qty: { 1532: … } }`, named `qty.1532`.
+  A record id in a name therefore never makes a huge list.
+- Inside a list that has inputs, the inputs are the value: a key you set from code for a row (`guests[0].id`) is kept only if that row has an input for it, so give it a hidden input.
+- Don't give one input the name `a` and another `a.b`: a value can't be both text and an object, and the later input wins.
+- A name with `[]` stands for several paths, so it is only for declaring fields and for `name="emails[]"` inputs and their error slots.
+  It can't have a default, and methods take one row (`guests[0].name`).
+
+**Anything that takes a name takes any name.**
+
+```ts
+form.setValue('guests[0].name', 'Ada');
+form.setValues({ 'address.zip': '90210', email: 'ada@example.com' });
+form.touch('address'); // address.street and address.zip
+form.disable('guests[1]'); // that row is not validated or submitted
+form.setErrors({ 'address.zip': 'Unknown ZIP' });
+form.control('guests').issues; // every issue in the list, with its path
+```
+
+- `handleSubmit` receives the nested values, typed: `values.address.zip` is a `string` here.
+- A field at any name takes every rule, including `schema()` and `async()`.
+  `'guests[].email': field().async(isTaken)` runs once per row.
+- A control's `issues` hold every issue at or under its name.
+  When you declare both `address` and `address.zip`, an error on the zip is in both.
+- `sameAs` takes any name: `'account.confirm': field().sameAs('account.password')`.
+- The label in messages is `.label()`, else the input's own `<label>`.
+- A rule you declare replaces the same rule from the HTML attributes of the inputs at or under its name.
 
 **Errors point at the entry.** Element-wise rules on a list report each failing entry with its path
 (`issues: [{ message, path: [1] }]`), so error slots and `aria-invalid` land on the right row. Blank
@@ -227,7 +306,7 @@ and included in `values` (a hidden `_token` input as well, as in `FormData`). Se
 the same name, or a `<select multiple>`, become list controls. Buttons are ignored.
 
 The two behaviours have separate options: `{ html: false }` ignores constraint attributes, and
-`{ infer: false }` leaves undeclared inputs alone, so the form has exactly the controls you declared
+`{ infer: false }` leaves undeclared inputs alone: only inputs at or under a name you declared are read
 (their attributes still become rules).
 
 > **Types:** controls discovered from HTML exist at runtime but not in the TypeScript type of a
@@ -263,7 +342,7 @@ input's value (React controlled inputs) won't see it. See [frameworks](./framewo
 
 **Names create structure, the way servers parse them.** Brackets work like PHP, Rails and Express
 (`qs`), so `form.values` matches what your backend receives; dots work too, and both can be mixed.
-The first segment is the control name, the rest is a path; numeric segments are array indexes:
+Each input is a control under its [name](#names); numeric segments are list indexes:
 
 | Input names                                                | Value                                                                           |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------- |
@@ -276,11 +355,13 @@ The first segment is the control name, the rest is a path; numeric segments are 
 
 Error slots use the same names, so `<p data-formidate-error="emails[]">` placed after each
 `emails[]` input is the error for that row (the n-th slot ↔ the n-th input), and
-`data-formidate-error="rows[0][name]"` targets one field of one row. Malformed names (`a[b`) are
-flat keys. Names containing `__proto__`, `constructor` or `prototype` segments are ignored.
+`data-formidate-error="rows[0].name"` targets one field of one row.
+A malformed name (`a[b`) is one flat name.
+An input is ignored when its name has `[]` anywhere but at the end, or a `__proto__`, `constructor` or `prototype` segment.
+Text inputs named `emails[]` are one control each (`emails[0]`, `emails[1]`, …); checkboxes and a `<select multiple>` named `tags[]` share the one control `tags`.
 
-**A different control name.** `data-formidate-control` overrides `name`. Use it when the submitted
-name can't match your control:
+**A different name.** `data-formidate-control` overrides `name`. Use it when the submitted
+name can't match your field:
 
 ```html
 <input name="user_email_v2" data-formidate-control="email" />
@@ -290,9 +371,9 @@ name can't match your control:
 `MutationObserver`, so inputs added or removed later — by your code or by a framework re-render —
 are picked up immediately, with their HTML rules:
 
-- a new input joins its control (an `emails[]` row extends the list); a new name becomes a control;
-- a removed input leaves its control (a list shrinks); controls created from HTML disappear with
-  their last input, declared controls become empty (`null`, or `[]` for `field.array()`);
+- a new input becomes a control (an `emails[]` row extends the list), or joins the control of its name (a radio);
+- a removed input takes its value with it (a list shrinks); controls that only existed for inputs disappear with
+  them, declared fields become empty (`null`, or `[]` for a list);
 - errors appear per input once that input was left, so a freshly added row stays quiet until the
   user has been in it (or a submit is attempted).
 
@@ -306,7 +387,7 @@ For a list, `name="emails[]"` needs no renumbering when rows are removed. Indexe
 (`required`, `disabled`, `readonly`, `min`, `pattern`, `name`, `type`, …) are followed too, so a conditional
 `required` needs no extra call.
 `addFields()`/`removeFields()` add or remove rules from code; while bound, a removed control whose
-inputs are still in the page comes back as an inferred control (with `infer: true`), so remove its
+inputs are still in the page stays a control for those inputs (with `infer: true`), so remove its
 inputs too. See `examples/dynamic.html`.
 
 **Disabled.** Inputs that are disabled when you bind (including inside `<fieldset disabled>`) start
@@ -444,11 +525,11 @@ const form = createForm({
 <input name="address.zip" /> <p data-formidate-error="address.zip"></p>
 ```
 
-`form.controls.address.issues` → `[{ message: 'Enter a 5-digit ZIP', path: ['zip'] }]`.
-`aria-invalid` is set only on `address.zip`. An issue without a path (e.g. from an object-level
-`refine`) marks every input of the control. A slot for the whole control
-(`data-formidate-error="address"`) shows the first issue at any path, while a path slot shows only
-issues at or below its path.
+`form.controls.address.issues` → `[{ message: 'Enter a 5-digit ZIP', path: ['zip'] }]`, and `form.controls['address.zip'].error` is that message too.
+`aria-invalid` is set only on `address.zip`.
+An issue without a path (e.g. from an object-level `refine`) marks every input under `address`.
+A slot for the whole object (`data-formidate-error="address"`) shows the first issue at any path, while a slot for one name shows only issues at or under it.
+A schema can sit at any name (`'profile.age': z.coerce.number()`), next to fields declared under it.
 
 ## Submitting
 
@@ -490,23 +571,23 @@ form.handleSubmit(async (values) => {
 });
 ```
 
-- **Keys are names as servers report them.** `{ email: 'Already registered' }` targets a control;
-  `{ 'address.zip': 'Unknown ZIP' }` or `{ 'rows[0][name]': '…' }` targets one input of it. That is
+- **Keys are names as servers report them.** `{ email: 'Already registered' }`,
+  `{ 'address.zip': 'Unknown ZIP' }` or `{ 'rows[0][name]': '…' }` each target that one name. That is
   the shape Laravel, Rails and most validation libraries return, so their error object can usually
   be passed as is. A value is one message, a list of messages, or `null` to clear. Names the form
   doesn't have are ignored.
-- **The control becomes invalid and touched**, so the error is visible right away.
-- **The error goes away by itself** when the user changes that control's value, when the form is
+- **The name becomes invalid and touched**, so the error is visible right away.
+- **The error goes away by itself** when the value at its name changes, when the form is
   submitted again (so the same values can be retried), or on `reset()`. `form.clearErrors(name?)`
   removes them from code.
-- Calling `setErrors()` again for a control replaces what was set on it before.
+- Calling `setErrors()` again for a name replaces what was set at and under it before.
 
 An error that belongs to no field ("Invalid email or password") is not form state: keep it in your
 own variable and render it above the form.
 
 ## Derived and input-less values
 
-A control doesn't need an input. Set its value in code and it's validated, included in
+A field doesn't need an input. Set its value in code and it's validated, included in
 `form.values`, and gates `handleSubmit`:
 
 ```ts
@@ -537,10 +618,15 @@ const form = createForm({
   role: field().oneOf(['admin', 'user']),
   tags: field.array().minItems(1),
   age: z.coerce.number().int().min(18),
+  'address.zip': field().required(),
 });
 
 form.values.email; // string | null — what the control holds right now
+form.values.address; // { zip: string | null }: names nest
 form.controls.tags.value; // string[]
+form.controls['address.zip'].value; // string | null
+form.control('address').value; // { zip: string | null }
+form.setValue('address.zip', '90210'); // names and their values are checked
 
 form.handleSubmit((values) => {
   values.email; // string            — required() removes null
@@ -550,6 +636,6 @@ form.handleSubmit((values) => {
 });
 ```
 
-`setValue`, `touch`, `disable`, … only accept declared names. Helper types such as `FormValues<F>`,
-`FormOutput<F>`, `ControlState<V>` and `StandardSchemaV1` are exported. See the
+`setValue`, `touch`, `disable`, `control`, … accept the names of the form (`ControlName<F>`), and `ValueAt<F, Name>` is the type of the value there.
+Helper types such as `FormValues<F>`, `FormOutput<F>`, `ControlState<V>` and `StandardSchemaV1` are exported. See the
 [API reference](./api.md#types).

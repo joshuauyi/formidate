@@ -580,10 +580,11 @@ describe('aria', () => {
   });
 
   it('removes aria-invalid from inputs of removed controls', () => {
-    const el = mount('<form><input name="a" required></form>');
-    const form = createForm();
+    const el = mount('<form><input name="a"></form>');
+    const form = createForm({ a: field().required() }, { infer: false });
     form.bind(el);
     blur($(el, 'input'));
+    expect($(el, 'input').getAttribute('aria-invalid')).toBe('true');
     form.removeFields('a');
     expect($(el, 'input').hasAttribute('aria-invalid')).toBe(false);
   });
@@ -750,6 +751,7 @@ describe('browser parity for HTML-inferred rules', () => {
     Object.defineProperty(second, 'validity', { get: () => ({ badInput: true }) });
     const form = createForm();
     form.bind(el);
-    expect(form.controls.qty?.issues).toEqual([{ message: 'This field must be a number', path: [1] }]);
+    expect(form.control('qty').issues).toEqual([{ message: 'This field must be a number', path: [1] }]);
+    expect(form.controls['qty[1]']?.error).toBe('This field must be a number');
   });
 });

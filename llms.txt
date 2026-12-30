@@ -1,6 +1,6 @@
 # Formidate
 
-> Tiny (about 9 kB), zero-dependency form validation for plain HTML or any framework. It validates a
+> Tiny (under 11 kB), zero-dependency form validation for plain HTML or any framework. It validates a
 > form from its own HTML attributes, from rules written in code (`field()`), or from any Standard
 > Schema (Zod, Valibot, Yup, ArkType). This file is a complete quick reference for version 2.
 
@@ -13,7 +13,8 @@ import { useForm, useFormInstance, useControl, useFormSelector } from 'formidate
 
 ## How it works
 
-- A **form** holds one **control** per input name. `form.bind(elementOrSelector)` connects it to
+- A **form** holds nested **values** and one **control** per declared field and per input, keyed
+  by name. A name is a path into the values: `email`, `address.zip`, `guests[0].name`. `form.bind(elementOrSelector)` connects it to
   the page; it returns an `unbind` function.
 - A control's **value** is a `string`, or `null` when blank. Lists (`name[]`, checkbox groups,
   `<select multiple>`, `field.array()`) are `string[]`. Structured names (`address[zip]`, `address.zip`,
@@ -70,6 +71,25 @@ document.querySelector('#signup').addEventListener(
   ),
 );
 ```
+
+Names: a name is a path into the values, and anything that takes a name takes any name.
+Write `email`, `address.zip`, `guests[0].name`; `guests[].name` means every row. Values stay nested:
+
+```ts
+const form = createForm({
+  'address.zip': field().label('ZIP').required().pattern(/^\d{5}$/), // <input name="address.zip">
+  'guests[].name': field().required(), // every row: <input name="guests[0].name">, guests[1].name, …
+});
+form.values.address; // { zip: … }
+form.controls['address.zip'].error; // one control per declared field and per input, by name
+form.controls['guests[0].name']?.touched;
+form.control('address').issues; // any name: every issue at or under it, [{ message, path: ['zip'] }]
+form.setValue('guests[0].name', 'Ada'); // touch, disable, setErrors, useControl take names the same way
+```
+
+Inputs may also be named the way servers parse them (`address[zip]`, `guests[0][name]`); in code,
+names have the one spelling above (declaring `'address[zip]'` throws). Show an error with
+`<p data-formidate-error="address.zip">`.
 
 Rules (every one takes an optional message as its last argument):
 `required`, `email`, `url`, `pattern(re)`, `length`, `minLength`, `maxLength`, `number`, `integer`,
@@ -170,19 +190,20 @@ docs/frameworks.md.
 | `form.getState()` | Snapshot: `{ values, controls, valid, invalid, pending, dirty, touched, submitting, submitCount }` |
 | `form.values`, `form.controls`, `form.valid`, … | Every field of `getState()` is also a getter on the form |
 | `form.subscribe(listener)` | Calls `listener(state)` now and after every change; returns `unsubscribe` |
-| `form.setValue(name, value)`, `form.setValues(partial)` | Sets values (also in the inputs) and validates |
+| `form.setValue(name, value)`, `form.setValues({ name: value })` | Sets values (also in the inputs) and validates |
+| `form.control(name)` | The `ControlState` at any name, e.g. `form.control('address')` for everything under `address` |
 | `form.validate()` | `Promise<boolean>`; waits for async rules and schemas |
 | `form.handleSubmit(onValid, onInvalid?)` | Returns a submit handler: prevents default, validates, then calls one of the two |
 | `form.reset(values?)` | Restores initial values (optionally new ones) and clears touched/dirty |
 | `form.setErrors({ email: 'Taken', 'address.zip': ['Unknown ZIP'] })` | Shows errors from the server; they clear when the value changes or on the next submit. `form.clearErrors(name?)` removes them |
-| `form.touch(name?)`, `form.untouch(name?)` | One control, or all |
-| `form.disable(name)`, `form.enable(name)` | A disabled control is not validated and not submitted |
-| `form.addFields(fields)`, `form.removeFields(...names)` | Change the controls later |
+| `form.touch(name?)`, `form.untouch(name?)` | A name and everything under it, or the whole form |
+| `form.disable(name)`, `form.enable(name)` | A disabled name (and everything under it) is not validated and not submitted |
+| `form.addFields(fields)`, `form.removeFields(...names)` | Change the declared fields later |
 | `form.refresh()` | Re-reads the inputs. Rarely needed: added/removed inputs and changed attributes (`required`, `disabled`, …) are followed automatically |
 
-`controls.<name>` is a `ControlState`: `value`, `error` (first message or `null`),
+`controls[name]` is a `ControlState`: `value`, `error` (first message or `null`), `errors`,
 `issues` (`{ message, path }`), `valid`, `invalid`, `pending`, `touched`, `dirty`, `disabled`,
-`label`, `name`.
+`status`, `label`, `name`. Untouched is `!touched`; pristine is `!dirty`.
 
 Options (`createForm(fields, options)` or globally with `configure(options)`):
 `messages` (override default messages, for translations), `fallbackLabel` (default `"This field"`),

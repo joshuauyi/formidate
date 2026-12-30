@@ -249,8 +249,7 @@
           const value = cell('');
           value.append(Object.assign(document.createElement('code'), { textContent: JSON.stringify(c.value) }));
           const status = cell('');
-          const state = c.disabled ? 'disabled' : c.pending ? 'pending' : c.invalid ? 'invalid' : 'valid';
-          status.append(Object.assign(document.createElement('span'), { className: `badge ${state}`, textContent: state }));
+          status.append(Object.assign(document.createElement('span'), { className: `badge ${c.status}`, textContent: c.status }));
           tr.append(name, value, status, flag(c.touched), flag(c.dirty), cell(c.error ?? ''));
           return tr;
         });

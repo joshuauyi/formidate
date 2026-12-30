@@ -168,11 +168,10 @@ describe('inputs added after bind (MutationObserver)', () => {
     );
     const f = createForm();
     f.bind(form);
-    expect(f.controls.addr?.issues).toEqual([{ message: 'ZIP is required', path: ['zip'] }]);
+    expect(f.control('addr').issues).toEqual([{ message: 'ZIP is required', path: ['zip'] }]);
     type(input(form, 'addr[zip]'), '123');
-    expect(f.controls.addr?.issues).toEqual([
-      { message: 'ZIP must be at least 5 characters', path: ['zip'] },
-    ]);
+    expect(f.controls['addr.zip']?.error).toBe('ZIP must be at least 5 characters');
+    expect(f.controls['addr.city']?.valid).toBe(true);
   });
 });
 
@@ -308,7 +307,7 @@ describe('bracket names, as sent to the server (PHP, Rails, qs)', () => {
     const f = createForm();
     f.bind(form);
     expect(f.values.emails).toEqual(['a@example.com', 'nope', null]);
-    expect(f.controls.emails?.issues).toEqual([
+    expect(f.control('emails').issues).toEqual([
       { message: 'Email must be a valid email address', path: [1] },
       { message: 'Email is required', path: [2] },
     ]);
