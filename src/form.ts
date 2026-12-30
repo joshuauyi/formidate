@@ -141,10 +141,8 @@ interface View {
   all: Issue[];
   /** Those issues, under the name of each path they are at or under. */
   issues: Map<string, Issue[]>;
-  /** Names with an issue exactly there. */
-  exact: Set<string>;
-  /** Names of the disabled controls. */
-  off: Set<string>;
+  /** The paths of those issues. */
+  bad: Paths;
   pending: Paths;
   touched: Paths;
 }
@@ -183,6 +181,17 @@ function equal(a: unknown, b: unknown): boolean {
 
 const sameList = <T>(a: readonly T[], b: readonly T[], eq: (x: T, y: T) => boolean = Object.is): boolean =>
   a.length === b.length && a.every((x, i) => eq(x, b[i]!));
+
+/** Do two objects hold the same values under the same keys? */
+function shallow(a: object, b: object): boolean {
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every(
+      (k) => Object.hasOwn(b, k) && (a as Record<string, unknown>)[k] === (b as Record<string, unknown>)[k],
+    )
+  );
+}
 
 const sameIssue = (a: Issue, b: Issue): boolean => a.message === b.message && sameList(a.path, b.path);
 
@@ -302,6 +311,8 @@ export class Form<F extends FieldsMap = DynamicFields> {
   private touchedEls = new WeakSet<Element>();
   /** `disable()` (`true`: also for inputs that join later) and `enable()` (`false`: applied to the inputs once). */
   private readonly byCode = new Map<string, boolean>();
+  /** Names of the disabled controls (kept by syncNodes()). */
+  private readonly off = new Set<string>();
 
   private state: FormState<F> | undefined;
   private view: View | undefined;
@@ -348,41 +359,30 @@ export class Form<F extends FieldsMap = DynamicFields> {
   getState = (): FormState<F> => {
     if (this.state) return this.state;
     const view = this.derive();
-    const controls: Record<string, ControlState> = {};
     const prev = this.delivered;
-    let same = !!prev && prev.values === this.tree && Object.keys(prev.controls).length === this.nodes.size;
+    let controls: object = {};
     let touched = false;
     for (const n of this.nodes.values()) {
       const c = this.stateOf(n.id, n.path);
-      controls[n.id] = c;
-      same &&= (prev!.controls as Record<string, ControlState>)[n.id] === c;
+      (controls as Record<string, ControlState>)[n.id] = c;
       touched ||= c.touched && !c.disabled;
     }
+    controls = prev && shallow(prev.controls, controls) ? prev.controls : Object.freeze(controls);
     const pending = view.pending.at.size > 0;
     const invalid = view.all.length > 0;
-    const dirty = !equal(this.enabled(this.tree), this.enabled(this.initial));
-    if (
-      same &&
-      prev!.submitting === this.busy &&
-      prev!.submitCount === this.attempts &&
-      prev!.dirty === dirty &&
-      prev!.invalid === invalid &&
-      prev!.pending === pending
-    ) {
-      this.state = prev;
-      return prev!;
-    }
-    this.state = Object.freeze({
+    const next: FormState<F> = {
       values: this.tree as FormValues<F>,
-      controls: Object.freeze(controls) as FormState<F>['controls'],
+      controls: controls as FormState<F>['controls'],
       valid: !invalid && !pending,
       invalid,
       pending,
-      dirty,
+      dirty: !equal(this.enabled(this.tree), this.enabled(this.initial)),
       touched,
       submitting: this.busy,
       submitCount: this.attempts,
-    });
+    };
+    // The same snapshot until something changes, and unchanged parts keep their identity.
+    this.state = prev && shallow(prev, next) ? prev : Object.freeze(next);
     return this.state;
   };
 
@@ -428,12 +428,9 @@ export class Form<F extends FieldsMap = DynamicFields> {
    * `address.zip` is a control), which reports the value there and every issue at or under it.
    */
   control<N extends ControlName<F>>(name: N): ControlState<ValueAt<F, N>> {
-    const { controls } = this.getState();
+    this.getState();
     const path = pathOf(name) ?? [name];
-    const id = toName(path);
-    return (
-      Object.hasOwn(controls, id) ? (controls as Record<string, ControlState>)[id] : this.stateOf(id, path)
-    ) as ControlState<ValueAt<F, N>>;
+    return this.stateOf(toName(path), path) as ControlState<ValueAt<F, N>>;
   }
 
   /**
@@ -579,8 +576,7 @@ export class Form<F extends FieldsMap = DynamicFields> {
 
   /** Mark a name and everything under it (or the whole form, when omitted) as touched. */
   touch(name?: ControlName<F>): void {
-    const path = name === undefined ? undefined : pathOf(name);
-    for (const id of path ? [toName(path)] : name === undefined ? Object.keys(this.tree) : [])
+    for (const id of name === undefined ? Object.keys(this.tree) : [toName(pathOf(name) ?? [name])])
       this.touchedIds.add(id);
     this.emit();
   }
@@ -836,7 +832,7 @@ export class Form<F extends FieldsMap = DynamicFields> {
       for (const path of expand(this.tree, parts)) want.set(toName(path), path);
     for (const g of this.inputs.values()) want.set(g.id, g.path);
     for (const n of this.nodes.values()) if (!want.has(n.id)) this.drop(n);
-    const off = new Set<string>();
+    this.off.clear();
     for (const [id, path] of want) {
       let n: Control | undefined = this.nodes.get(id);
       if (!n) {
@@ -857,9 +853,14 @@ export class Form<F extends FieldsMap = DynamicFields> {
       }
       // Without inputs, `disable()` / `enable()` decide; with inputs, their `disabled` does (see attach()).
       if (!this.root) n.disabled = this.asked(path) ?? n.disabled;
-      if (n.disabled) off.add(id);
+      if (n.disabled) this.off.add(id);
     }
-    for (const n of this.nodes.values()) n.off = idsOf(n.path).some((id) => off.has(id));
+    for (const n of this.nodes.values()) n.off = this.isOff(n.path);
+  }
+
+  /** Is `path` at or under a disabled control? */
+  private isOff(path: Path): boolean {
+    return idsOf(path).some((id) => this.off.has(id));
   }
 
   private setDisabled(name: string, disabled: boolean): void {
@@ -1238,18 +1239,15 @@ export class Form<F extends FieldsMap = DynamicFields> {
     const view: View = {
       all: [],
       issues: new Map(),
-      exact: new Set(),
-      off: new Set(),
+      bad: paths(),
       pending: paths(),
       touched: paths(),
     };
-    for (const n of this.nodes.values()) if (n.disabled) view.off.add(n.id);
     const add = (issue: Issue) => {
-      const ids = idsOf(issue.path);
-      if (ids.some((id) => view.off.has(id))) return; // a disabled control has no issues
+      if (this.isOff(issue.path)) return; // a disabled control has no issues
       view.all.push(issue);
-      view.exact.add(ids[0]!);
-      for (const id of ids) {
+      mark(view.bad, issue.path);
+      for (const id of idsOf(issue.path)) {
         const list = view.issues.get(id) ?? [];
         view.issues.set(id, list);
         list.push(issue);
@@ -1275,12 +1273,18 @@ export class Form<F extends FieldsMap = DynamicFields> {
   private stateOf(id: string, path: Path): ControlState {
     const view = this.derive();
     const n = this.nodes.get(id);
-    const disabled = idsOf(path).some((at) => view.off.has(at));
-    const issues = (view.issues.get(id) ?? []).map((i) => ({
+    const prev = this.snaps.get(id);
+    const disabled = this.isOff(path);
+    let issues: readonly Issue[] = (view.issues.get(id) ?? []).map((i) => ({
       message: i.message,
       path: i.path.slice(path.length),
     }));
-    const errors = issues.map((i) => i.message);
+    let errors: readonly string[] = issues.map((i) => i.message);
+    // Structural sharing: unchanged issues, and then an unchanged snapshot, keep their identity.
+    if (prev && sameList(prev.issues, issues, sameIssue)) {
+      issues = prev.issues;
+      errors = prev.errors;
+    }
     const invalid = errors.length > 0;
     const pending = !disabled && hit(view.pending, path);
     const value = this.at(path);
@@ -1299,20 +1303,7 @@ export class Form<F extends FieldsMap = DynamicFields> {
       disabled,
       status: disabled ? 'disabled' : pending ? 'pending' : invalid ? 'invalid' : 'valid',
     };
-    // Structural sharing: keep the previous snapshot when nothing changed (cheap memoization for UIs).
-    const prev = this.snaps.get(id);
-    if (
-      prev &&
-      prev.value === next.value &&
-      prev.label === next.label &&
-      prev.pending === next.pending &&
-      prev.touched === next.touched &&
-      prev.dirty === next.dirty &&
-      prev.disabled === next.disabled &&
-      sameList(prev.issues, next.issues, sameIssue)
-    ) {
-      return prev;
-    }
+    if (prev && shallow(prev, next)) return prev;
     if (!prev && this.snaps.size >= 5000) this.snaps.clear(); // names can be generated
     this.snaps.set(id, Object.freeze(next));
     return next;
@@ -1457,15 +1448,9 @@ export class Form<F extends FieldsMap = DynamicFields> {
     }, 0);
   };
 
-  /** Does an issue concern the inputs at `path`: one at or under it, or exactly at a path above it? */
-  private wrong(path: Path, view: View): boolean {
-    const ids = idsOf(path);
-    return view.issues.has(ids[0]!) || ids.some((id) => view.exact.has(id));
-  }
-
   /** Should errors at `path` be visible: is it enabled, and did the user leave an input at, under or above it? */
   private shows(path: Path, view: View): boolean {
-    return hit(view.touched, path) && !idsOf(path).some((id) => view.off.has(id));
+    return hit(view.touched, path) && !this.isOff(path);
   }
 
   /** Focus the first input with a visible error (`aria-invalid`), else the first input an issue concerns. */
@@ -1474,7 +1459,7 @@ export class Form<F extends FieldsMap = DynamicFields> {
     const view = this.derive();
     const all = elementsOf(this.root).filter((el) => !el.disabled);
     const bad = new Set<Element>();
-    for (const g of this.inputs.values()) if (this.wrong(g.path, view)) for (const el of g.els) bad.add(el);
+    for (const g of this.inputs.values()) if (hit(view.bad, g.path)) for (const el of g.els) bad.add(el);
     (all.find((el) => this.ariaInvalid.has(el)) ?? all.find((el) => bad.has(el)))?.focus();
   }
 
@@ -1487,7 +1472,7 @@ export class Form<F extends FieldsMap = DynamicFields> {
     const present = new Set<Element>();
 
     for (const g of this.inputs.values()) {
-      const invalid = this.wrong(g.path, view) && this.shows(g.path, view);
+      const invalid = hit(view.bad, g.path) && this.shows(g.path, view);
       for (const el of g.els) {
         present.add(el);
         if (invalid) {

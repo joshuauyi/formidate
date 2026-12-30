@@ -45,4 +45,4 @@ Breaking changes (v2 is still in beta):
 - A default belongs to its own input: `'address.country': field('US')` no longer clears sibling inputs when it connects.
   When a field's inputs are removed, it is empty again (its default is not restored).
 - A value set from code for more rows than the page has is not kept beside the inputs: the bound inputs are the value.
-- Size limits: 11 kB for the core, React and CDN bundles (the core is 10.7 kB; it was 9.2 kB).
+- Size limits: 11 kB for the core, React and CDN bundles (the core is 10.6 kB; it was 9.2 kB).

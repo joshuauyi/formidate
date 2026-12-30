@@ -17,12 +17,12 @@ export function isFormElement(node: unknown): node is FormElement {
   return !!el && FIELD_TAGS.has(el.tagName) && !BUTTON_TYPES.has(el.type);
 }
 
-export const isCheckable = (el: FormElement): el is HTMLInputElement =>
+const isCheckable = (el: FormElement): el is HTMLInputElement =>
   el.type === 'checkbox' || el.type === 'radio';
 const isMultiSelect = (el: FormElement): el is HTMLSelectElement => el.type === 'select-multiple';
 
 /** The name an input is known by: `data-formidate-control` wins over `name`. */
-export const nameOf = (el: FormElement): string => el.getAttribute('data-formidate-control') ?? el.name;
+const nameOf = (el: FormElement): string => el.getAttribute('data-formidate-control') ?? el.name;
 
 // names ----------------------------------------------------------------------
 
@@ -248,7 +248,7 @@ type Tree = FieldValue | undefined;
 // biome-ignore lint/suspicious/noExplicitAny: structural assembly of nested values
 type Any = any;
 
-export const isObject = (v: unknown): v is { [key: string]: FieldValue } =>
+const isObject = (v: unknown): v is { [key: string]: FieldValue } =>
   !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** The value at `path`; `undefined` when nothing is there. Only own keys and list indexes are read. */
