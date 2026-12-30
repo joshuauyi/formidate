@@ -1,6 +1,6 @@
 {
   "name": "formidate",
-  "version": "2.0.0-beta.0",
+  "version": "2.0.0-beta.1",
   "description": "Tiny, zero-dependency form validation for any framework (or none). Validates plain HTML forms from their attributes, with a typed rule DSL and Standard Schema (Zod, Valibot, ArkType) support.",
   "keywords": [
     "form",
