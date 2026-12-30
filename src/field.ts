@@ -62,8 +62,14 @@ const LOCAL_EMAIL_RE = new RegExp(`^${LOCAL}@${LABEL}(?:\\.${LABEL})*$`);
 const DOMAIN_RE = new RegExp(`^${DOMAIN}$`);
 
 /** Plain decimal notation only (`12`, `-1.5`, `.5`, `1e3`); hex, binary and `Infinity` are not numbers here. */
-const DECIMAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+const DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const toNumber = (s: string): number => (DECIMAL_RE.test(s.trim()) ? Number(s) : Number.NaN);
+
+/** Is `n` equal to `base` plus a whole number of `step`s (float-tolerant)? Not for a non-number. */
+export function isStep(n: number, step: number, base = 0): boolean {
+  const q = (n - base) / step;
+  return Math.abs(q - Math.round(q)) < 1e-9;
+}
 
 /** Length in characters (code points), so an emoji counts as one. */
 const chars = (s: string): number => [...s].length;
@@ -90,19 +96,16 @@ const localDay = (d: Date): string => `${d.getFullYear()}-${pad(d.getMonth() + 1
 export function parseDate(s: string): ParsedDate | null {
   const m = DATE_RE.exec(s);
   if (!m) return null;
-  const [y, mo, d, h, mi, sec] = [1, 2, 3, 4, 5, 6].map((i) => Number(m[i] ?? 0)) as [
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-  ];
-  const utc = new Date(Date.UTC(y, mo - 1, d));
-  if (utc.getUTCMonth() !== mo - 1 || utc.getUTCDate() !== d || h > 23 || mi > 59 || sec > 59) return null;
-  if (m[4] === undefined) return { day: s.slice(0, 10), time: undefined };
-  const time = Date.parse(s.replace(' ', 'T')); // without an offset this is local time (ECMAScript)
-  return { day: m[7] ? localDay(new Date(time)) : s.slice(0, 10), time };
+  const n = (i: number) => Number(m[i] ?? 0);
+  const utc = new Date(Date.UTC(n(1), n(2) - 1, n(3)));
+  if (utc.getUTCMonth() !== n(2) - 1 || utc.getUTCDate() !== n(3) || n(4) > 23 || n(5) > 59 || n(6) > 59)
+    return null;
+  const day = s.slice(0, 10);
+  if (m[4] === undefined) return { day, time: undefined };
+  // Without an offset this is local time (ECMAScript). `+0530` is spelled `+05:30` for `Date.parse`.
+  const time = Date.parse(s.replace(' ', 'T').replace(/([+-]\d\d)(\d\d)$/, '$1:$2'));
+  if (Number.isNaN(time)) return null; // an offset that doesn't exist (`+99:99`)
+  return { day: m[7] ? localDay(new Date(time)) : day, time };
 }
 
 function toLimit(limit: Date | string): ParsedDate {
@@ -117,6 +120,15 @@ const compareDates = (a: ParsedDate, b: ParsedDate): number =>
   a.time === undefined || b.time === undefined ? a.day.localeCompare(b.day) : a.time - b.time;
 
 const showDate = (d: Date | string): string => (d instanceof Date ? localDay(d) : d);
+
+/** Test for `minDate` (`sign` 1) and `maxDate` (-1): a real date on the allowed side of `d`, inclusive. */
+function dateTest(d: Date | string, sign: 1 | -1): (s: string) => boolean {
+  const limit = toLimit(d);
+  return (s) => {
+    const v = parseDate(s);
+    return v !== null && compareDates(v, limit) * sign >= 0;
+  };
+}
 
 export interface EmailOptions {
   /** Also accept dotless hosts such as `admin@localhost`. */
@@ -209,10 +221,14 @@ export class Field<Value = string | null, Output = Value> {
    * `https://google` fails). `protocols` defaults to `['http', 'https']` (`[]` allows any);
    * `allowLocal` also accepts dotless hosts and IPs (`http://localhost`, `http://127.0.0.1`).
    */
-  url(options?: UrlOptions, message?: Message): Field<Value, Output> {
-    const protocols = options?.protocols ?? ['http', 'https'];
-    const allowLocal = options?.allowLocal ?? false;
-    return this.each('url', { protocols, allowLocal }, message, (s) => {
+  url(message?: Message): Field<Value, Output>;
+  url(options: UrlOptions, message?: Message): Field<Value, Output>;
+  url(options?: UrlOptions | Message, message?: Message): Field<Value, Output> {
+    const opts = typeof options === 'object' ? options : {};
+    const protocols = opts.protocols ?? ['http', 'https'];
+    const allowLocal = opts.allowLocal ?? false;
+    const custom = typeof options === 'object' ? message : options;
+    return this.each('url', { protocols, allowLocal }, custom, (s) => {
       let u: URL;
       try {
         u = new URL(s.trim());
@@ -232,14 +248,17 @@ export class Field<Value = string | null, Output = Value> {
     });
   }
 
+  /** Exactly `n` characters (code points). */
   length(n: number, message?: Message): Field<Value, Output> {
     return this.each('length', { length: n }, message, (s) => chars(s) === n);
   }
 
+  /** At least `n` characters (code points). */
   minLength(n: number, message?: Message): Field<Value, Output> {
     return this.each('minLength', { min: n }, message, (s) => chars(s) >= n);
   }
 
+  /** At most `n` characters (code points). */
   maxLength(n: number, message?: Message): Field<Value, Output> {
     return this.each('maxLength', { max: n }, message, (s) => chars(s) <= n);
   }
@@ -276,11 +295,9 @@ export class Field<Value = string | null, Output = Value> {
     return this.each('lessThan', { limit: n }, message, (s) => toNumber(s) < n);
   }
 
+  /** A multiple of `step` (float-tolerant, so `0.3` is a multiple of `0.1`). */
   multipleOf(step: number, message?: Message): Field<Value, Output> {
-    return this.each('multipleOf', { step }, message, (s) => {
-      const q = toNumber(s) / step;
-      return Math.abs(q - Math.round(q)) < 1e-9;
-    });
+    return this.each('multipleOf', { step }, message, (s) => isStep(toNumber(s), step));
   }
 
   // dates ----------------------------------------------------------------
@@ -295,20 +312,12 @@ export class Field<Value = string | null, Output = Value> {
 
   /** On or after `d` (inclusive). Date-only values compare by calendar day, so `minDate(new Date())` accepts today. */
   minDate(d: Date | string, message?: Message): Field<Value, Output> {
-    const limit = toLimit(d);
-    return this.each('minDate', { min: showDate(d) }, message, (s) => {
-      const v = parseDate(s);
-      return v !== null && compareDates(v, limit) >= 0;
-    });
+    return this.each('minDate', { min: showDate(d) }, message, dateTest(d, 1));
   }
 
   /** On or before `d` (inclusive). Date-only values compare by calendar day. */
   maxDate(d: Date | string, message?: Message): Field<Value, Output> {
-    const limit = toLimit(d);
-    return this.each('maxDate', { max: showDate(d) }, message, (s) => {
-      const v = parseDate(s);
-      return v !== null && compareDates(v, limit) <= 0;
-    });
+    return this.each('maxDate', { max: showDate(d) }, message, dateTest(d, -1));
   }
 
   // choice ---------------------------------------------------------------
@@ -325,6 +334,7 @@ export class Field<Value = string | null, Output = Value> {
     >;
   }
 
+  /** Must not be any of `values`. */
   notOneOf(values: readonly string[], message?: Message): Field<Value, Output> {
     const set = new Set<string>(values);
     return this.each('notOneOf', { values }, message, (s) => !set.has(s));
@@ -332,18 +342,12 @@ export class Field<Value = string | null, Output = Value> {
 
   // arrays ---------------------------------------------------------------
 
-  /**
-   * Make this a multi-value control (`string[]`): a checkbox group, `<select multiple>`, or several
-   * inputs sharing a name. `required()` then means "at least one".
-   */
-  array(defaults?: readonly string[]): Field<string[], string[]> {
-    return this.next<string[], string[]>({ array: true, defaultValue: defaults ? [...defaults] : undefined });
-  }
-
+  /** At least `n` non-empty entries (blank list rows don't count). */
   minItems(n: number, message?: Message): Field<Value, Output> {
     return this.rule('minItems', { min: n }, message, (v) => count(v) >= n);
   }
 
+  /** At most `n` non-empty entries. */
   maxItems(n: number, message?: Message): Field<Value, Output> {
     return this.rule('maxItems', { max: n }, message, (v) => count(v) <= n);
   }
@@ -386,14 +390,34 @@ export class Field<Value = string | null, Output = Value> {
   }
 }
 
-/**
- * Start a field definition.
- *
- * @example field().required().email()
- * @example field('en').oneOf(['en', 'fr'])
- */
-export function field(defaultValue?: string | null): Field<string | null, string | null> {
-  const f = new Field();
-  if (defaultValue !== undefined) defs.set(f, { ...EMPTY_DEF, defaultValue });
-  return f;
+export interface FieldFactory {
+  /**
+   * Start a field definition, optionally with a default value.
+   *
+   * @example field().required().email()
+   * @example field('en').oneOf(['en', 'fr'])
+   */
+  (defaultValue?: string | null): Field<string | null, string | null>;
+  /**
+   * Start a multi-value field (`string[]`): a checkbox group, `<select multiple>`, or several inputs
+   * sharing a name. `required()` then means "at least one".
+   *
+   * @example field.array().minItems(1)
+   * @example field.array(['news']).oneOf(['news', 'offers'])
+   */
+  array(defaults?: readonly string[]): Field<string[], string[]>;
 }
+
+const start = <V, O>(def: Partial<FieldDef>): Field<V, O> => {
+  const f = new Field<V, O>();
+  defs.set(f, { ...EMPTY_DEF, ...def });
+  return f;
+};
+
+export const field: FieldFactory = Object.assign(
+  (defaultValue?: string | null) => start<string | null, string | null>({ defaultValue }),
+  {
+    array: (defaults?: readonly string[]) =>
+      start<string[], string[]>({ array: true, defaultValue: defaults && [...defaults] }),
+  },
+);

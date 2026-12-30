@@ -43,6 +43,7 @@ export type ResolvedOptions = Required<Omit<FormOptions, 'messages'>> & { messag
 export function resolveOptions(local: FormOptions = {}): ResolvedOptions {
   return {
     html: local.html ?? globalOptions.html ?? true,
+    infer: local.infer ?? globalOptions.infer ?? true,
     aria: local.aria ?? globalOptions.aria ?? true,
     focusOnError: local.focusOnError ?? globalOptions.focusOnError ?? true,
     fallbackLabel: local.fallbackLabel ?? globalOptions.fallbackLabel ?? 'This field',
@@ -60,7 +61,7 @@ const stringify = (v: unknown): string =>
 export function formatMessage(message: Message, ctx: MessageContext): string {
   if (typeof message === 'function') return message(ctx);
   return message.replace(/\{(\w+)(?::(\w+))?\}/g, (match, key: string, noun?: string) => {
-    if (!(key in ctx)) return match;
+    if (!Object.hasOwn(ctx, key)) return match;
     const value = stringify(ctx[key]);
     return noun ? `${value} ${value === '1' ? noun : `${noun}s`}` : value;
   });

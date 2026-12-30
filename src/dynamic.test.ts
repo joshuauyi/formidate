@@ -2,21 +2,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { createForm, field } from './index';
+import { blur, messagesOf, mount, tick, type } from './test-utils';
 
-const tick = () => new Promise<void>((r) => setTimeout(r, 0)); // let MutationObserver callbacks run
-
-function mount(html: string): HTMLFormElement {
-  const host = document.createElement('div');
-  host.innerHTML = html;
-  document.body.append(host);
-  return host.querySelector('form')!;
-}
 const input = (form: Element, name: string) => form.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
-const type = (el: HTMLInputElement, value: string) => {
-  el.value = value;
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-};
-const blur = (el: HTMLElement) => el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
 const slot = (form: Element, name: string) =>
   form.querySelector<HTMLElement>(`[data-formidate-error="${name}"]`)!;
 
@@ -64,7 +52,7 @@ describe('inputs added after bind (MutationObserver)', () => {
     f.bind(form);
     form.insertAdjacentHTML('beforeend', '<input name="link1" type="url" required>');
     await tick();
-    expect(f.controls.link1?.errors).toEqual(['This field is required']);
+    expect(messagesOf(f.controls.link1)).toEqual(['This field is required']);
     expect(f.valid).toBe(false);
   });
 
@@ -87,7 +75,7 @@ describe('inputs added after bind (MutationObserver)', () => {
     input(form, 'a').remove();
     await tick();
     expect(f.values.a).toBeNull();
-    expect(f.controls.a.errors).toEqual(['This field is required']);
+    expect(messagesOf(f.controls.a)).toEqual(['This field is required']);
   });
 
   it('keeps input-less (derived) controls untouched', async () => {
@@ -123,19 +111,44 @@ describe('inputs added after bind (MutationObserver)', () => {
     expect(emits).toBe(1);
   });
 
-  it('refresh() re-reads attributes that changed', () => {
-    const form = mount('<form><input name="a"></form>');
+  it('follows attributes that change, without refresh()', async () => {
+    const form = mount('<form><fieldset><input name="a"></fieldset></form>');
     const f = createForm();
     f.bind(form);
     expect(f.valid).toBe(true);
     input(form, 'a').required = true;
-    f.refresh();
-    expect(f.controls.a?.errors).toEqual(['This field is required']);
-    input(form, 'a').disabled = true;
-    f.refresh();
+    await tick();
+    expect(messagesOf(f.controls.a)).toEqual(['This field is required']);
+    input(form, 'a').minLength = 3;
+    type(input(form, 'a'), 'ab');
+    await tick();
+    expect(f.controls.a?.error).toBe('This field must be at least 3 characters');
+    form.querySelector('fieldset')!.disabled = true;
+    await tick();
     expect(f.controls.a?.disabled).toBe(true);
-    input(form, 'a').disabled = false;
-    f.refresh();
+    form.querySelector('fieldset')!.disabled = false;
+    await tick();
+    expect(f.controls.a?.disabled).toBe(false);
+    input(form, 'a').name = 'b';
+    await tick();
+    expect(Object.keys(f.controls)).toEqual(['b']);
+  });
+
+  it('disable() and enable() settle without re-scanning in a loop', async () => {
+    const form = mount('<form><input name="a" required></form>');
+    const f = createForm();
+    f.bind(form);
+    let emits = 0;
+    f.subscribe(() => emits++);
+    emits = 0;
+    f.disable('a');
+    await tick();
+    await tick();
+    expect(emits).toBe(1);
+    f.enable('a');
+    await tick();
+    await tick();
+    expect(emits).toBe(2);
     expect(f.controls.a?.disabled).toBe(false);
   });
 
@@ -155,11 +168,10 @@ describe('inputs added after bind (MutationObserver)', () => {
     );
     const f = createForm();
     f.bind(form);
-    expect(f.controls.addr?.issues).toEqual([{ message: 'ZIP is required', path: ['zip'] }]);
+    expect(f.control('addr').issues).toEqual([{ message: 'ZIP is required', path: ['zip'] }]);
     type(input(form, 'addr[zip]'), '123');
-    expect(f.controls.addr?.issues).toEqual([
-      { message: 'ZIP must be at least 5 characters', path: ['zip'] },
-    ]);
+    expect(f.controls['addr.zip']?.error).toBe('ZIP must be at least 5 characters');
+    expect(f.controls['addr.city']?.valid).toBe(true);
   });
 });
 
@@ -231,7 +243,7 @@ describe('dynamic list with a schema (guests.N.name / guests.N.email)', () => {
     removeGuest(form, 0);
     await tick();
     expect(f.values.guests).toBeNull();
-    expect(f.controls.guests.errors).toEqual(['Add at least one guest']);
+    expect(messagesOf(f.controls.guests)).toEqual(['Add at least one guest']);
   });
 
   it('a value set in code before the rows exist is written into the rows that connect first', async () => {
@@ -254,7 +266,7 @@ describe('dynamic list with a schema (guests.N.name / guests.N.email)', () => {
 describe('dynamic flat inputs declared in code (addFields / removeFields)', () => {
   it('validates each added input with its own rules and drops it on remove', async () => {
     const form = mount('<form><div class="phones"></div></form>');
-    const f = createForm(undefined, { html: false }); // no static fields: names are dynamic
+    const f = createForm(undefined, { infer: false }); // no static fields: names are dynamic
     f.bind(form);
     form.querySelector('.phones')!.insertAdjacentHTML('beforeend', '<input name="phone1">');
     f.addFields({
@@ -264,7 +276,7 @@ describe('dynamic flat inputs declared in code (addFields / removeFields)', () =
         .pattern(/^\+?[0-9 ]{7,15}$/),
     });
     type(input(form, 'phone1'), '12');
-    expect(f.controls.phone1?.errors).toEqual(['Phone 1 is not in the expected format']);
+    expect(messagesOf(f.controls.phone1)).toEqual(['Phone 1 is not in the expected format']);
     input(form, 'phone1').remove();
     f.removeFields('phone1');
     await tick();
@@ -295,7 +307,7 @@ describe('bracket names, as sent to the server (PHP, Rails, qs)', () => {
     const f = createForm();
     f.bind(form);
     expect(f.values.emails).toEqual(['a@example.com', 'nope', null]);
-    expect(f.controls.emails?.issues).toEqual([
+    expect(f.control('emails').issues).toEqual([
       { message: 'Email must be a valid email address', path: [1] },
       { message: 'Email is required', path: [2] },
     ]);
@@ -337,29 +349,29 @@ describe('bracket names, as sent to the server (PHP, Rails, qs)', () => {
       <input type="checkbox" name="tags[]" value="a" checked><input type="checkbox" name="tags[]" value="b">
       <input type="checkbox" name="tags[]" value="c" checked>
     </form>`);
-    const f = createForm({ tags: field().array().minItems(1) });
+    const f = createForm({ tags: field.array().minItems(1) });
     f.bind(form);
     expect(f.values.tags).toEqual(['a', 'c']);
   });
 
   it('blank rows do not satisfy required / minItems on a list', () => {
-    const f = createForm({ emails: field().array().required().minItems(2) });
+    const f = createForm({ emails: field.array().required().minItems(2) });
     f.setValue('emails', ['a@example.com', null as unknown as string]);
-    expect(f.controls.emails.errors).toEqual(['This field must have at least 2 items']);
+    expect(messagesOf(f.controls.emails)).toEqual(['This field must have at least 2 items']);
     f.setValue('emails', [null as unknown as string]);
-    expect(f.controls.emails.errors[0]).toBe('This field is required');
+    expect(messagesOf(f.controls.emails)[0]).toBe('This field is required');
   });
 
   it('element-wise code rules report the failing entry path', () => {
-    const f = createForm({ emails: field().array().email() });
+    const f = createForm({ emails: field.array().email() });
     f.setValue('emails', ['a@example.com', 'bad', 'worse']);
     expect(f.controls.emails.issues.map((i) => i.path)).toEqual([[1], [2]]);
   });
 
   it('a code rule wins over the same attribute rule on list rows', () => {
     const form = mount('<form><input name="codes[]" minlength="5" value="abc"></form>');
-    const f = createForm({ codes: field().array().minLength(2, 'Too short') });
+    const f = createForm({ codes: field.array().minLength(2, 'Too short') });
     f.bind(form);
-    expect(f.controls.codes.errors).toEqual([]);
+    expect(messagesOf(f.controls.codes)).toEqual([]);
   });
 });

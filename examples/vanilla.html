@@ -85,7 +85,7 @@
           { debounce: 300 },
         ),
         confirm: field().label('Confirmation').required().sameAs('password'),
-        topics: field().array().minItems(1, 'Pick at least one topic'),
+        topics: field.array().minItems(1, 'Pick at least one topic'),
       });
 
       const el = document.querySelector('#signup');

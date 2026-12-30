@@ -40,8 +40,10 @@ npm run check    # confirm everything passes before you change anything
 | `src/standard-schema.ts` | Standard Schema interface (Zod, Valibot, Yup, ArkType, …)                    |
 | `src/react/`             | The `formidate/react` entry point (`useForm`)                                |
 | `src/*.test.ts(x)`       | Tests (Vitest + jsdom; `ssr.test.tsx` runs in plain Node)                    |
+| `src/test-utils.ts`      | Helpers shared by the DOM tests (`mount`, `type`, `blur`, `tick`)            |
 | `examples/`              | Browser pages for `npm run dev`                                              |
 | `docs/`                  | User guide, API reference, framework recipes, design spec                    |
+| `llms.txt`               | Single-file quick reference for AI coding agents (repository only)           |
 | `.changeset/`            | Pending release notes, plus pre-release state (`pre.json`, `pre/`)           |
 | `.github/workflows/`     | `ci.yml` (checks on every push/PR), `release.yml` (versioning + npm publish) |
 | `dist/` (generated)      | Build output: what gets published                                            |
@@ -68,7 +70,7 @@ section lists what each page shows.
 | `npm run test:coverage` | Tests with a coverage report in `coverage/`                                         |
 | `npm run lint`          | Biome lint + format check                                                           |
 | `npm run lint:fix`      | Apply Biome fixes and formatting                                                    |
-| `npm run typecheck`     | `tsc --noEmit`                                                                      |
+| `npm run typecheck`     | `tsc --noEmit` for `src/`, then for `examples/` (its own `tsconfig.json`)           |
 | `npm run check`         | **Everything CI runs**: lint, typecheck, tests, build, size. Run it before every PR |
 
 **Rules of the codebase**
@@ -81,7 +83,8 @@ section lists what each page shows.
 - **Size budget.** `npm run size` fails above the limits in `package.json` (`size-limit`). If a
   change needs more room, raise the limit in the same PR and say why.
 - **Behaviour changes update the docs.** The contract lives in [docs/spec/v2.md](./docs/spec/v2.md).
-  Update it, plus [docs/guide.md](./docs/guide.md) or [docs/api.md](./docs/api.md) as needed.
+  Update it, plus [docs/guide.md](./docs/guide.md) or [docs/api.md](./docs/api.md) as needed, and
+  [llms.txt](./llms.txt) when the public API or a common pitfall changes.
 - **Tests with every fix.** Add a test that fails without your change. Browser-specific behaviour
   (focus, pointer, `validity.badInput`) is worth checking by hand in Chrome, Firefox and Safari via
   `npm run dev`.

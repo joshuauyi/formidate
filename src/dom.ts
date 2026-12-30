@@ -1,5 +1,5 @@
-import { defOf, Field, parseDate, type Rule } from './field';
-import type { FieldValue, Issue, RuleName } from './types';
+import { defOf, Field, isStep, parseDate, type Rule } from './field';
+import type { FieldValue, RuleName } from './types';
 
 // Internal DOM helpers: reading/writing inputs, name parsing, HTML attribute rules, labels.
 
@@ -17,46 +17,100 @@ export function isFormElement(node: unknown): node is FormElement {
   return !!el && FIELD_TAGS.has(el.tagName) && !BUTTON_TYPES.has(el.type);
 }
 
-export const isCheckable = (el: FormElement): el is HTMLInputElement =>
+const isCheckable = (el: FormElement): el is HTMLInputElement =>
   el.type === 'checkbox' || el.type === 'radio';
 const isMultiSelect = (el: FormElement): el is HTMLSelectElement => el.type === 'select-multiple';
 
-/** The control name of an input: `data-formidate-control` wins over `name`. */
-export const nameOf = (el: FormElement): string => el.getAttribute('data-formidate-control') ?? el.name;
+/** The name an input is known by: `data-formidate-control` wins over `name`. */
+const nameOf = (el: FormElement): string => el.getAttribute('data-formidate-control') ?? el.name;
 
-const UNSAFE_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+// names ----------------------------------------------------------------------
+
+/** A parsed name: its segments, with `null` for `[]` ("each item of the list"). */
+export type Parts = readonly (string | number | null)[];
+
+const UNSAFE_SEGMENTS = new Set<unknown>(['__proto__', 'constructor', 'prototype']);
 const NAME_RE = /^([^.[\]]+)((?:\[[^[\]]*\]|\.[^.[\]]+)*)$/;
 const SEGMENT_RE = /\[([^[\]]*)\]|\.([^.[\]]+)/g;
 
-export interface ParsedName {
-  key: string;
-  path: Path;
-  /** The name ends with `[]` — a list built from every input with this name, in order. */
-  list: boolean;
-}
+const parsedNames = new Map<string, Parts | undefined>();
 
 /**
- * Parse an input name the way servers do (PHP, Rails, Express `qs`), plus dot notation:
+ * Parse a name into the path it points at. One grammar for every name (inputs, declared fields,
+ * error slots, names passed to methods), read the way servers do (PHP, Rails, Express `qs`) plus dots:
  *
  * - `email` → email
  * - `address.zip` / `address[zip]` → address › zip
- * - `rows.0.name` / `rows[0][name]` → rows › 0 › name (numeric segments are array indexes)
- * - `emails[]` / `rows[0][tags][]` → a list (one entry per input, in document order)
+ * - `rows[0].name` / `rows[0][name]` / `rows.0.name` → rows › 0 › name (numbers are list indexes)
+ * - `emails[]` / `rows[].name` → `[]` stands for each item of the list
  *
- * Malformed names (`a[b`, `a[][b]`) are flat keys. Names with a `__proto__` / `constructor` /
- * `prototype` segment are ignored (key `''`) so input names can never pollute prototypes.
+ * A malformed name (`a[b`) is one flat segment. An empty name, or one with a `__proto__` /
+ * `constructor` / `prototype` segment, is not a name (`undefined`): names can never reach a prototype.
  */
-export function parseName(name: string): ParsedName {
-  const m = NAME_RE.exec(name);
-  const segments = m ? [...m[2]!.matchAll(SEGMENT_RE)].map((t) => t[1] ?? t[2]!) : [];
-  const list = segments[segments.length - 1] === '';
-  if (list) segments.pop();
-  const ok = !!m && !segments.includes(''); // malformed (or `[]` before the end) → a flat key
-  const key = ok ? m[1]! : name;
-  const path = ok ? segments : [];
-  if (UNSAFE_SEGMENTS.has(key) || path.some((seg) => UNSAFE_SEGMENTS.has(seg)))
-    return { key: '', path: [], list: false };
-  return { key, path: path.map((seg) => (/^\d+$/.test(seg) ? Number(seg) : seg)), list: ok && list };
+export function parseName(name: string): Parts | undefined {
+  // Every input's name is parsed on each change, so results are kept (bounded: names can be generated).
+  if (!parsedNames.has(name)) {
+    if (parsedNames.size >= 5000) parsedNames.clear();
+    const m = NAME_RE.exec(name);
+    const parts: Parts = m
+      ? [m[1]!, ...[...m[2]!.matchAll(SEGMENT_RE)].map(([, a, b]) => (a === '' ? null : toSegment(a ?? b!)))]
+      : [name];
+    parsedNames.set(name, name === '' || parts.some((p) => UNSAFE_SEGMENTS.has(p)) ? undefined : parts);
+  }
+  return parsedNames.get(name);
+}
+
+/**
+ * A list index is a plain number up to 999. Anything else (`02134`, a record id like `1532`) is a
+ * key, so a name can't make a huge list (`qs` draws the same line, at 20).
+ */
+const toSegment = (seg: string): string | number => (/^(0|[1-9]\d{0,2})$/.test(seg) ? Number(seg) : seg);
+
+/** The path a name points at; `undefined` when it isn't a name or stands for several paths (`[]`). */
+export function pathOf(name: string): Path | undefined {
+  const parts = parseName(name);
+  return parts?.includes(null) ? undefined : (parts as Path | undefined);
+}
+
+const join = (name: string, part: string | number | null): string =>
+  typeof part === 'string' ? (name ? `${name}.${part}` : part) : `${name}[${part ?? ''}]`;
+
+/** The canonical name of a path: `address.zip`, `rows[0].name`, `rows[].name`. */
+export const toName = (parts: Parts): string => parts.reduce<string>(join, '');
+
+/** The names of `path` and of each path above it, longest first. */
+export function idsOf(path: Path): string[] {
+  const ids: string[] = [];
+  let id = '';
+  for (const seg of path) {
+    id = join(id, seg);
+    ids.unshift(id);
+  }
+  return ids;
+}
+
+/** Is `path` at or under the path `parts` describe? `[]` matches any index. */
+export const covers = (parts: Parts, path: Path): boolean =>
+  parts.length <= path.length &&
+  parts.every((part, i) => (part === null ? typeof path[i] === 'number' : part === path[i]));
+
+/** The paths `parts` stand for in `value`: `[]` becomes one path per item that exists. */
+export function expand(value: FieldValue, parts: Parts): Path[] {
+  let paths: Path[] = [[]];
+  parts.forEach((part, at) => {
+    paths =
+      part !== null
+        ? paths.map((p) => [...p, part])
+        : paths.flatMap((p) => {
+            const rows = getPath(value, p);
+            if (!Array.isArray(rows)) return [];
+            // A row that holds nothing (the gap `rows[0]` + `rows[2]` leaves) has no fields to check.
+            const used = (row: FieldValue) =>
+              at === parts.length - 1 || (row !== null && typeof row === 'object');
+            return rows.flatMap((row, i) => (used(row) ? [[...p, i]] : []));
+          });
+  });
+  return paths;
 }
 
 /** Named, non-button fields of `root`, in document order (includes `form="id"` associated controls). */
@@ -67,37 +121,18 @@ export function elementsOf(root: Element): FormElement[] {
   return all.filter((el): el is FormElement => isFormElement(el) && nameOf(el) !== '');
 }
 
-/**
- * Group fields by control. Like `FormData`, disabled inputs are left out of a control that still has
- * enabled ones (a fully disabled control keeps them, and is itself disabled).
- */
-export function groupByKey(elements: FormElement[]): Map<string, FormElement[]> {
-  const groups = new Map<string, FormElement[]>();
-  for (const el of elements) {
-    const { key } = parseName(nameOf(el));
-    if (!key) continue;
-    const list = groups.get(key);
-    if (list) list.push(el);
-    else groups.set(key, [el]);
-  }
-  for (const [key, els] of groups) {
-    const enabled = els.filter((el) => !el.matches(':disabled'));
-    if (enabled.length && enabled.length < els.length) groups.set(key, enabled);
-  }
-  return groups;
-}
-
 export interface Located<T> {
   item: T;
-  key: string;
+  id: string;
   path: Path;
+  /** Named `name[]`: its value is a list. */
   list: boolean;
 }
 
 /**
- * Resolve each item's location. In a `name[]` list, positional items (text inputs, error slots) get
- * their index in document order (`emails[]` → emails › 0, emails › 1, …); checkboxes and
- * `<select multiple>` stay one list.
+ * Resolve the path of each item that has a usable name (`[]` only at the end). In a `name[]` list,
+ * positional items (text inputs, error slots) get their index in document order (`emails[]` →
+ * `emails[0]`, `emails[1]`, …); checkboxes and `<select multiple>` share the one path `emails`.
  */
 function locate<T>(
   items: readonly T[],
@@ -105,13 +140,19 @@ function locate<T>(
   positional: (item: T) => boolean,
 ): Located<T>[] {
   const counters = new Map<string, number>();
-  return items.map((item) => {
-    const parsed = parseName(nameFn(item));
-    if (!parsed.list || !positional(item)) return { item, ...parsed };
-    const id = `${parsed.key}\u0000${parsed.path.join('.')}`;
-    const index = counters.get(id) ?? 0;
-    counters.set(id, index + 1);
-    return { item, key: parsed.key, path: [...parsed.path, index], list: false };
+  return items.flatMap((item) => {
+    const parts = parseName(nameFn(item));
+    if (!parts) return [];
+    const list = parts[parts.length - 1] === null;
+    let path = (list ? parts.slice(0, -1) : parts) as Path;
+    if (path.includes(null as never)) return [];
+    if (list && positional(item)) {
+      const id = toName(path);
+      const index = counters.get(id) ?? 0;
+      counters.set(id, index + 1);
+      path = [...path, index];
+    }
+    return [{ item, id: toName(path), path, list: list && path.length < parts.length }];
   });
 }
 
@@ -125,35 +166,45 @@ export const locateSlots = (slots: readonly HTMLElement[]): Located<HTMLElement>
     () => true,
   );
 
-export interface PathGroup {
+/** The inputs that share a path: one text input, a radio group, a checkbox list. */
+export interface Group {
+  id: string;
   path: Path;
   list: boolean;
   els: FormElement[];
 }
 
-/** Group a control's inputs by their (resolved) path inside the control. */
-export function groupByPath(els: readonly FormElement[]): PathGroup[] {
-  const map = new Map<string, PathGroup>();
-  for (const { item, path, list } of locateInputs(els)) {
-    const id = path.join('.');
-    const group = map.get(id);
-    if (group) {
-      group.els.push(item);
-      group.list ||= list;
-    } else {
-      map.set(id, { path, list, els: [item] });
-    }
+/**
+ * Group inputs by the path they hold. Like `FormData`, disabled inputs are left out of a name that
+ * still has enabled ones (a name whose inputs are all disabled keeps them, and is itself disabled).
+ */
+export function groupInputs(elements: readonly FormElement[]): Map<string, Group> {
+  const named = new Map<string, FormElement[]>();
+  for (const el of elements) {
+    const els = named.get(nameOf(el)) ?? [];
+    named.set(nameOf(el), els);
+    els.push(el);
   }
-  return [...map.values()];
+  const dropped = new Set<FormElement>();
+  for (const els of named.values()) {
+    const off = els.filter((el) => el.matches(':disabled'));
+    if (off.length < els.length) for (const el of off) dropped.add(el);
+  }
+  const groups = new Map<string, Group>();
+  for (const { item, id, path, list } of locateInputs(elements.filter((el) => !dropped.has(el)))) {
+    const group = groups.get(id);
+    if (group) group.els.push(item);
+    else groups.set(id, { id, path, list, els: [item] });
+  }
+  return groups;
 }
 
 /** Several checkboxes or a `<select multiple>` naturally hold a list. */
 export const looksLikeArray = (els: FormElement[]): boolean =>
   els.some(isMultiSelect) || els.filter((el) => el.type === 'checkbox').length > 1;
 
-const blankToNull = (s: string): string | null => (s.trim() === '' ? null : s);
-
-function readGroup(els: FormElement[], asArray: boolean): FieldValue {
+/** Read the value a group of inputs holds. */
+export function readGroup(els: FormElement[], asArray: boolean): FieldValue {
   if (asArray) {
     const out: string[] = [];
     for (const el of els) {
@@ -171,64 +222,82 @@ function readGroup(els: FormElement[], asArray: boolean): FieldValue {
   if (checkables.length > 0) return checkables.find((el) => el.checked)?.value ?? null;
   const el = els[els.length - 1]!;
   if (isMultiSelect(el)) return el.selectedOptions[0]?.value ?? null;
-  return blankToNull(el.value);
+  return el.value.trim() === '' ? null : el.value;
 }
 
-/** Set `value` at `path`. Like `qs` and PHP, a name segment on an array (`a[0]` + `a[k]`) makes it an object. */
-function setPath(root: FieldValue, path: Path, value: FieldValue): FieldValue {
-  const [seg, ...rest] = path;
-  if (seg === undefined) return value;
-  // biome-ignore lint/suspicious/noExplicitAny: structural assembly of nested values
-  let node: any = root !== null && typeof root === 'object' ? root : typeof seg === 'number' ? [] : {};
-  if (Array.isArray(node) && typeof seg !== 'number') node = { ...node };
-  node[seg] = setPath(node[seg] ?? null, rest, value);
-  return node;
-}
-
-export function getPath(value: FieldValue, path: Path): FieldValue {
-  let node: FieldValue | undefined = value;
-  for (const seg of path) {
-    if (node === null || typeof node !== 'object') return null;
-    node = (node as Record<string | number, FieldValue>)[seg];
-  }
-  return node ?? null;
-}
-
-/** Read a control's value from its elements. */
-export function readValue(els: FormElement[], asArray: boolean): FieldValue {
-  const groups = groupByPath(els);
-  const only = groups[0];
-  if (groups.length === 1 && only && only.path.length === 0) return readGroup(els, asArray || only.list);
-  let root: FieldValue = null;
-  for (const g of groups) root = setPath(root, g.path, readGroup(g.els, g.list || looksLikeArray(g.els)));
-  return root;
-}
-
-function writeGroup(els: FormElement[], value: FieldValue): void {
+/** Write a value into a group of inputs (no events are dispatched). */
+export function writeGroup(els: FormElement[], value: FieldValue): void {
   if (value !== null && typeof value === 'object' && !Array.isArray(value)) return;
   const list = Array.isArray(value) ? value.map(String) : value === null ? [] : [value];
+  // A hidden input beside a checkbox is the server's fallback for "unchecked": only the boxes are written.
+  const boxes = els.some(isCheckable);
   let i = 0;
   for (const el of els) {
     // A boolean from code (`true` → 'true') ticks a lone checkbox whatever its `value`.
     if (isCheckable(el)) el.checked = list.includes(el.value) || (value === 'true' && els.length === 1);
     else if (isMultiSelect(el))
       for (const opt of Array.from(el.options)) opt.selected = list.includes(opt.value);
-    else if (el.type !== 'file') el.value = Array.isArray(value) ? (list[i++] ?? '') : (value ?? '');
+    else if (el.type !== 'file' && !boxes)
+      el.value = Array.isArray(value) ? (list[i++] ?? '') : (value ?? '');
   }
 }
 
-/** Write a control's value into its elements (no events are dispatched). */
-export function writeValue(els: FormElement[], value: FieldValue): void {
-  for (const g of groupByPath(els)) writeGroup(g.els, g.path.length ? getPath(value, g.path) : value);
+// values ---------------------------------------------------------------------
+
+type Tree = FieldValue | undefined;
+// biome-ignore lint/suspicious/noExplicitAny: structural assembly of nested values
+type Any = any;
+
+const isObject = (v: unknown): v is { [key: string]: FieldValue } =>
+  !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** The value at `path`; `undefined` when nothing is there. Only own keys and list indexes are read. */
+export function getPath(value: Tree, path: Path): Tree {
+  for (const seg of path) {
+    if (Array.isArray(value)) value = typeof seg === 'number' ? value[seg] : undefined;
+    else if (isObject(value)) value = Object.hasOwn(value, seg) ? value[seg] : undefined;
+    else return undefined;
+  }
+  return value;
 }
 
-/** Does `path` start with `prefix` (`0` and `'0'` are the same segment)? */
-export const startsWith = (path: Path, prefix: Path): boolean =>
-  prefix.every((seg, i) => String(path[i]) === String(seg));
+/**
+ * Set `value` at `path`, copying what it passes through (`copy: false` builds in place). Like `qs`
+ * and PHP, a name segment on a list (`a[0]` + `a[k]`) makes it an object.
+ */
+export function setPath(root: Tree, path: Path, value: FieldValue, copy = true, i = 0): FieldValue {
+  if (i === path.length) return value;
+  const seg = path[i]!;
+  const index = typeof seg === 'number';
+  let node: Any = root && typeof root === 'object' ? root : index ? [] : {};
+  if (Array.isArray(node) && !index) node = { ...node };
+  else if (copy && node === root) node = Array.isArray(node) ? [...node] : { ...node };
+  if (index && Array.isArray(node)) for (let j = node.length; j < seg; j++) node[j] = null; // a lone `rows[1]` leaves no hole at 0
+  node[seg] = setPath(Object.hasOwn(node, seg) ? node[seg] : undefined, path, value, copy, i + 1);
+  return node;
+}
 
-/** Does `issue` concern the input at `path`? Whole-value issues concern every input. */
-export const issueTouchesInput = (issue: Issue, path: Path): boolean =>
-  issue.path.length === 0 || startsWith(issue.path, path);
+/** Remove what is at `path` (a list item is cut out), and the objects that leaves empty. */
+export function delPath(root: Tree, path: Path, i = 0): Tree {
+  if (i === path.length) return undefined;
+  const seg = path[i]!;
+  if (getPath(root, [seg]) === undefined) return root;
+  const node: Any = Array.isArray(root) ? [...root] : { ...(root as object) };
+  const child = delPath(node[seg], path, i + 1);
+  if (child !== undefined) node[seg] = child;
+  else if (Array.isArray(node)) node.splice(seg as number, 1);
+  else delete node[seg];
+  return i > 0 && isObject(node) && Object.keys(node).length === 0 ? undefined : node;
+}
+
+/** Lay `top` over `base`: objects merge, anything else in `top` wins. `null` never hides a structure. */
+export function over(base: Tree, top: Tree): Tree {
+  if (top === undefined || (top === null && base && typeof base === 'object')) return base;
+  if (!isObject(base) || !isObject(top)) return top;
+  const out = { ...base };
+  for (const key of Object.keys(top)) out[key] = over(getPath(base, [key]), top[key]) as FieldValue;
+  return out;
+}
 
 // labels ---------------------------------------------------------------------
 
@@ -267,6 +336,8 @@ export function labelOf(els: FormElement[]): string | null {
 
 // HTML constraint attributes → rules ------------------------------------------
 
+let patternFlags: 'v' | 'u' | undefined;
+
 const compiles = (source: string, flags: string): boolean => {
   try {
     new RegExp(source, flags);
@@ -281,12 +352,27 @@ const compiles = (source: string, flags: string): boolean => {
  * flag (else the attribute is ignored), then it is matched anchored. Engines without `v` use `u`.
  */
 function patternOf(source: string): RegExp | null {
-  const flags = compiles('', 'v') ? 'v' : 'u';
-  return compiles(source, flags) ? new RegExp(`^(?:${source})$`, flags) : null;
+  patternFlags ??= compiles('', 'v') ? 'v' : 'u';
+  return compiles(source, patternFlags) ? new RegExp(`^(?:${source})$`, patternFlags) : null;
 }
 
 /** Like browsers, hidden and readonly inputs are never validated by their attributes. */
 const validatable = (el: FormElement): boolean => el.type !== 'hidden' && !(el as HTMLInputElement).readOnly;
+
+/** An element-wise rule reported with `kind`'s message. */
+const rule = (kind: RuleName, params: Record<string, unknown>, test: (s: string) => boolean): Rule => ({
+  kind,
+  params,
+  message: undefined,
+  each: true,
+  test,
+});
+
+const ORDERED: Record<string, RegExp> = {
+  time: /^\d\d:\d\d(:\d\d(\.\d+)?)?$/,
+  month: /^\d{4}-\d\d$/,
+  week: /^\d{4}-W\d\d$/,
+};
 
 /** Build rules from constraint attributes, skipping kinds already declared in `existing`. */
 export function rulesFromAttributes(group: FormElement[], existing: ReadonlySet<RuleName>): Rule[] {
@@ -314,58 +400,37 @@ export function rulesFromAttributes(group: FormElement[], existing: ReadonlySet<
     if (min !== null && want('min')) f = f.min(min);
     if (max !== null && want('max')) f = f.max(max);
     // `step` (default 1, `any` = none) counts from `min`, as in browsers. Range inputs snap to it themselves.
-    const by =
-      attr('step')?.trim().toLowerCase() === 'any' ? null : (num('step') ?? 1) > 0 ? (num('step') ?? 1) : 1;
-    if (type === 'number' && by !== null && want('multipleOf')) extra.push(stepRule(by, min ?? 0));
+    const step = num('step');
+    const by = attr('step')?.trim().toLowerCase() === 'any' ? null : step !== null && step > 0 ? step : 1;
+    if (type === 'number' && by !== null && want('multipleOf'))
+      extra.push(rule('multipleOf', { step: by }, (s) => isStep(Number(s), by, min ?? 0)));
   }
+  const lo = attr('min');
+  const hi = attr('max');
   if (type === 'date' || type === 'datetime-local') {
     if (want('date')) f = f.date();
     // Like browsers, an unparsable `min`/`max` is ignored.
-    const min = attr('min');
-    const max = attr('max');
-    if (min && parseDate(min) && want('minDate')) f = f.minDate(min);
-    if (max && parseDate(max) && want('maxDate')) f = f.maxDate(max);
+    if (lo && parseDate(lo) && want('minDate')) f = f.minDate(lo);
+    if (hi && parseDate(hi) && want('maxDate')) f = f.maxDate(hi);
   }
   // Browser values of these types sort as strings. A reversed `time` range (overnight) is not checked.
   const order = ORDERED[type];
-  const lo = attr('min');
-  const hi = attr('max');
   if (order && !(type === 'time' && lo && hi && lo > hi)) {
     if (lo && order.test(lo) && want('minDate')) extra.push(rule('minDate', { min: lo }, (s) => s >= lo));
     if (hi && order.test(hi) && want('maxDate')) extra.push(rule('maxDate', { max: hi }, (s) => s <= hi));
   }
-  const minLength = num('minlength');
-  const maxLength = num('maxlength');
+  // Like browsers: length limits apply to text-like inputs and textareas, `pattern` to text-like inputs.
+  const text = /^(text|search|url|tel|email|password)$/.test(type);
+  const minLength = text || type === 'textarea' ? num('minlength') : null;
+  const maxLength = text || type === 'textarea' ? num('maxlength') : null;
   if (minLength !== null && want('minLength')) f = f.minLength(minLength);
   if (maxLength !== null && want('maxLength')) f = f.maxLength(maxLength);
-  const pattern = attr('pattern');
+  const pattern = text ? attr('pattern') : null;
   const re = pattern ? patternOf(pattern) : null;
   if (re && want('pattern')) f = f.pattern(re);
 
   return [...defOf(f).rules, ...extra];
 }
-
-/** An element-wise rule reported with `kind`'s message. */
-const rule = (kind: RuleName, params: Record<string, unknown>, test: (s: string) => boolean): Rule => ({
-  kind,
-  params,
-  message: undefined,
-  each: true,
-  test,
-});
-
-/** `value = base + n × step` (float-tolerant), reported with the `multipleOf` message. */
-const stepRule = (step: number, base: number): Rule =>
-  rule('multipleOf', { step }, (s) => {
-    const q = (Number(s) - base) / step;
-    return Number.isNaN(q) || Math.abs(q - Math.round(q)) < 1e-9; // not a number: `number()` reports it
-  });
-
-const ORDERED: Record<string, RegExp> = {
-  time: /^\d\d:\d\d(:\d\d(\.\d+)?)?$/,
-  month: /^\d{4}-\d\d$/,
-  week: /^\d{4}-W\d\d$/,
-};
 
 /**
  * Inputs whose typed text the browser can reject before it reaches `value` (`12e` in a number input
@@ -383,17 +448,21 @@ const BAD_INPUT_TYPES: Record<string, 'number' | 'date'> = {
 export const badInputKind = (el: FormElement): 'number' | 'date' | undefined =>
   validatable(el) ? BAD_INPUT_TYPES[el.type] : undefined;
 
-// aria-describedby bookkeeping ------------------------------------------------
+// aria-describedby ------------------------------------------------------------
 
-export function addToken(el: Element, attr: string, token: string): boolean {
-  const tokens = (el.getAttribute(attr) ?? '').split(/\s+/).filter(Boolean);
-  if (tokens.includes(token)) return false;
-  el.setAttribute(attr, [...tokens, token].join(' '));
+const describedBy = (el: Element): string[] =>
+  (el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
+
+/** Add `id` to the element's `aria-describedby`; `false` when it was already there. */
+export function describe(el: Element, id: string): boolean {
+  const ids = describedBy(el);
+  if (ids.includes(id)) return false;
+  el.setAttribute('aria-describedby', [...ids, id].join(' '));
   return true;
 }
 
-export function removeToken(el: Element, attr: string, token: string): void {
-  const tokens = (el.getAttribute(attr) ?? '').split(/\s+/).filter((t) => t && t !== token);
-  if (tokens.length) el.setAttribute(attr, tokens.join(' '));
-  else el.removeAttribute(attr);
+export function undescribe(el: Element, id: string): void {
+  const ids = describedBy(el).filter((t) => t !== id);
+  if (ids.length) el.setAttribute('aria-describedby', ids.join(' '));
+  else el.removeAttribute('aria-describedby');
 }

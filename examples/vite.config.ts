@@ -23,16 +23,4 @@ export default defineConfig({
   root: __dirname,
   plugins: [serveDist],
   server: { fs: { allow: [resolve(__dirname, '..')] } },
-  build: {
-    rollupOptions: {
-      input: {
-        index: resolve(__dirname, 'index.html'),
-        playground: resolve(__dirname, 'playground.html'),
-        dynamic: resolve(__dirname, 'dynamic.html'),
-        vanilla: resolve(__dirname, 'vanilla.html'),
-        zod: resolve(__dirname, 'zod.html'),
-        react: resolve(__dirname, 'react.html'),
-      },
-    },
-  },
 });

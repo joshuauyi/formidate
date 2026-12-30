@@ -7,6 +7,7 @@ import * as yup from 'yup';
 import { z } from 'zod';
 import { createForm, field } from './index';
 import type { StandardSchemaV1 } from './standard-schema';
+import { messagesOf } from './test-utils';
 
 interface Case {
   name: string;
@@ -51,9 +52,9 @@ describe.each(cases)('$name', ({ handle, email, age }) => {
     const form = createForm({ handle, email, age });
     form.setValues({ handle: 'ab', email: 'nope', age: '12' });
     await form.validate();
-    expect(form.controls.handle.errors).toEqual(['Too short']);
-    expect(form.controls.email.errors).toEqual(['Bad email']);
-    expect(form.controls.age.errors).toEqual(['Too young']);
+    expect(messagesOf(form.controls.handle)).toEqual(['Too short']);
+    expect(messagesOf(form.controls.email)).toEqual(['Bad email']);
+    expect(messagesOf(form.controls.age)).toEqual(['Too young']);
     expect(form.valid).toBe(false);
   });
 
@@ -83,7 +84,7 @@ describe.each(cases)('$name', ({ handle, email, age }) => {
     });
     form.setValue('h', 'root');
     await form.validate();
-    expect(form.controls.h.errors).toEqual(['Reserved']);
+    expect(messagesOf(form.controls.h)).toEqual(['Reserved']);
   });
 });
 
@@ -101,5 +102,13 @@ describe('output types are inferred from each library', () => {
       expectTypeOf(values.yup).toEqualTypeOf<number>();
       expectTypeOf(values.ark).toEqualTypeOf<number>();
     });
+  });
+
+  it('a list field hands its schema a string[]', async () => {
+    const form = createForm({ topics: field.array(['a', 'b']).schema(z.array(z.string()).min(3, 'Pick 3')) });
+    expect(await form.validate()).toBe(false);
+    expect(form.controls.topics.error).toBe('Pick 3');
+    form.setValue('topics', ['a', 'b', 'c']);
+    expect(await form.validate()).toBe(true);
   });
 });
